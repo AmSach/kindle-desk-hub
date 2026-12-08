@@ -30,6 +30,167 @@ class LeaderboardEntry:
     subtitle: str = ""
 
 
+LEGACY_DEMO_BOARD_NAMES = frozenset(
+    {
+        "Kindle PW3 Hub",
+        "Spotify Sync Engine",
+        "KOReader Wireless",
+        "Push Receiver 8080",
+    }
+)
+
+
+def default_startup_todos() -> list[dict[str, object]]:
+    """Return the prioritized BAIS Startup To-Do backlog synced across repo docs and MOCs."""
+    return [
+        {
+            "rank": 1,
+            "name": "Clean Sandbox untracked files & tag v2.10.2",
+            "score": "P0 | Git",
+            "delta": "OPEN",
+            "subtitle": "Inspect Handwritten_Foundations.* & catboost_info/ in Startup smth smth",
+            "done": False,
+        },
+        {
+            "rank": 2,
+            "name": "Push rebased BAIS CI workflows (b06983b, 80ef665)",
+            "score": "P0 | CI",
+            "delta": "OPEN",
+            "subtitle": "Push .github/workflows/ci.yml with workflow scope PAT & clean dirty diff",
+            "done": False,
+        },
+        {
+            "rank": 3,
+            "name": "Update Engine README & pyproject for v6.1.0",
+            "score": "P0 | Docs",
+            "delta": "OPEN",
+            "subtitle": "Document linked A1->A2->A3, 17 corpora, 27 roles, 3.42 MB ckpts",
+            "done": False,
+        },
+        {
+            "rank": 4,
+            "name": "Run full train.py + 8/8 ci_preflight.py gate",
+            "score": "P0 | Gate",
+            "delta": "OPEN",
+            "subtitle": "Enforce CausalForestDML n_jobs=1 / LOKY_MAX_CPU_COUNT=1 pre-release",
+            "done": False,
+        },
+        {
+            "rank": 5,
+            "name": "Publish open-source D2 Offer Protocol spec draft",
+            "score": "P0 | D2",
+            "delta": "OPEN",
+            "subtitle": "JSON-LD 1.1 + Ed25519 cryptographically signed offer schema on GitHub",
+            "done": False,
+        },
+        {
+            "rank": 6,
+            "name": "Port remaining SEC XBRL cost-floor helpers to Engine",
+            "score": "P1 | Bridge",
+            "delta": "OPEN",
+            "subtitle": "Complete Startup_Sandbox -> bais-a1-a2-engine harmonization bridge",
+            "done": False,
+        },
+        {
+            "rank": 7,
+            "name": "Sprint 1: Unified Event Schema + Kafka + F3 RLS",
+            "score": "S1 | Infra",
+            "delta": "Wk 1-2",
+            "subtitle": "Pydantic v2 contracts, Redpanda/Kafka bus & PostgreSQL tenant firewall",
+            "done": False,
+        },
+        {
+            "rank": 8,
+            "name": "Sprint 2: H1 Entity Resolution & H3 Feast Store",
+            "score": "S2 | Data",
+            "delta": "Wk 3-4",
+            "subtitle": "LSH blocking + Neo4j graph sync + DuckDB point-in-time feature store",
+            "done": False,
+        },
+        {
+            "rank": 9,
+            "name": "Sprint 3: A1 Buying-Committee Graph Transformer",
+            "score": "S3 | Core A1",
+            "delta": "Wk 5-6",
+            "subtitle": "Heterogeneous edge-type GNN + latent stakeholder predictor (r > 0.45)",
+            "done": False,
+        },
+        {
+            "rank": 10,
+            "name": "Sprint 4: A2 Neural CDE + Conformal ETA Engine",
+            "score": "S4 | Core A2",
+            "delta": "Wk 7-8",
+            "subtitle": "S4/Mamba continuous buyer intent + >= 90% split-conformal close ETA",
+            "done": False,
+        },
+        {
+            "rank": 11,
+            "name": "Sprint 5: A4 Hawkes Burnout & Silence Guardrail",
+            "score": "S5 | Core A4",
+            "delta": "Wk 9-10",
+            "subtitle": "Multivariate self-exciting fatigue hazard & < 0.2 safe_contact_budget",
+            "done": False,
+        },
+        {
+            "rank": 12,
+            "name": "Sprint 6: G3 Deep Survival Deal Slippage Detector",
+            "score": "S6 | Core G3",
+            "delta": "Wk 11-12",
+            "subtitle": "Competing risks DeepHit flagging slippage >= 14d pre-Q-end (AUC>0.82)",
+            "done": False,
+        },
+        {
+            "rank": 13,
+            "name": "Sprint 7: G2 Hierarchical Bayesian Forecaster",
+            "score": "S7 | Core G2",
+            "delta": "Wk 13-14",
+            "subtitle": "PyMC partial-pooling quota distributions + Conformal 90% revenue band",
+            "done": False,
+        },
+        {
+            "rank": 14,
+            "name": "Sprint 8: H5 TreeSHAP/DiCE & F4 ADWIN Drift Guard",
+            "score": "S8 | XAI",
+            "delta": "Wk 15-16",
+            "subtitle": "Sub-45ms p99 explainer reason codes + e-values covariate drift alerts",
+            "done": False,
+        },
+        {
+            "rank": 15,
+            "name": "Sprints 9-11: C3 Uplift, C4 Whittle & E1 CVaR",
+            "score": "S9-11 | MVP",
+            "delta": "Wk 17-22",
+            "subtitle": "CausalForestDML discounting, fatigue bandit & < 15s Morning Briefing",
+            "done": False,
+        },
+        {
+            "rank": 16,
+            "name": "Sprint 12: Alpha Hardening, SOC2/DPDP & 3 Pilots",
+            "score": "S12 | Launch",
+            "delta": "Wk 23-24",
+            "subtitle": "1k rep / 5k ep load test, red-team F3 & onboard 3 Pilot B2B SaaS teams",
+            "done": False,
+        },
+    ]
+
+
+def _migrate_legacy_board_defaults(loaded_state: RuntimeState) -> None:
+    """Replace the old 4-item demo placeholder board once with real Startup To-Dos."""
+    existing_names = {
+        str(entry.get("name", ""))
+        for entry in loaded_state.leaderboard_entries
+        if isinstance(entry, dict)
+    }
+    if existing_names != LEGACY_DEMO_BOARD_NAMES:
+        return
+    loaded_state.leaderboard_entries = default_startup_todos()
+    loaded_state.board_scroll_offset = 0
+    if loaded_state.leaderboard_title in ("", "Desk Sprint Leaderboard"):
+        loaded_state.leaderboard_title = "BAIS Startup To-Do"
+    if loaded_state.leaderboard_subtitle in ("", "Updated live via Kindle Desk Hub"):
+        loaded_state.leaderboard_subtitle = "Prioritized Execution Queue (P0 -> Sprints)"
+
+
 @dataclass
 class RuntimeState:
     """Mutable hub state persisted cleanly to JSON inside data/."""
@@ -53,22 +214,17 @@ class RuntimeState:
     spotify_token_expires_at: float = 0.0
     spotify_sp_dc_cookie: str = ""
     leaderboard_source: Literal["custom", "github", "json_url"] = "custom"
-    leaderboard_title: str = "Desk Sprint Leaderboard"
-    leaderboard_subtitle: str = "Updated live via Kindle Desk Hub"
+    leaderboard_title: str = "BAIS Startup To-Do"
+    leaderboard_subtitle: str = "Prioritized Execution Queue (P0 -> Sprints)"
     leaderboard_github_query: str = "topic:e-ink"
     leaderboard_json_url: str = ""
-    leaderboard_entries: list[dict[str, str | int]] = field(
-        default_factory=lambda: [
-            {"rank": 1, "name": "Kindle PW3 Hub", "score": "1,448 pts", "delta": "+12%", "subtitle": "300 PPI E-Ink"},
-            {"rank": 2, "name": "Spotify Sync Engine", "score": "1,190 pts", "delta": "+8%", "subtitle": "LRCLIB + sp_dc"},
-            {"rank": 3, "name": "KOReader Wireless", "score": "980 pts", "delta": "+5%", "subtitle": "OPDS + PDF Stream"},
-            {"rank": 4, "name": "Push Receiver 8080", "score": "845 pts", "delta": "+3%", "subtitle": "LuaJIT FBInk"},
-        ]
-    )
+    leaderboard_entries: list[dict[str, object]] = field(default_factory=default_startup_todos)
+    board_scroll_offset: int = 0
     kindle_device_ip: str = ""
     kindle_push_port: int = 8080
     last_kindle_poll_epoch: float = 0.0
     last_kindle_user_agent: str = ""
+    last_kindle_endpoint: str = ""
     force_full_refresh_nonce: int = 0
     mode_changed_epoch: float = field(default_factory=time.time)
 
@@ -118,6 +274,7 @@ class StateStore:
         if not loaded_state.kindle_device_ip and self._settings.default_kindle_ip:
             loaded_state.kindle_device_ip = self._settings.default_kindle_ip
 
+        _migrate_legacy_board_defaults(loaded_state)
         return loaded_state
 
     def _save_locked(self) -> None:
@@ -153,12 +310,19 @@ class StateStore:
             self._save_locked()
             return self._state.force_full_refresh_nonce
 
-    def record_kindle_poll(self, user_agent: str, client_ip: str = "") -> None:
+    def record_kindle_poll(self, user_agent: str, client_ip: str = "", endpoint: str = "") -> None:
         """Update live telemetry and auto-capture non-loopback Kindle LAN IP."""
+        cleaned_ip = client_ip.strip()
+        is_browser_agent = user_agent.lower().startswith("mozilla/")
+        is_loopback = cleaned_ip in ("", "127.0.0.1", "::1", "localhost")
+        if is_browser_agent and is_loopback:
+            return
+
         with self._lock:
             self._state.last_kindle_poll_epoch = time.time()
             self._state.last_kindle_user_agent = user_agent
-            cleaned_ip = client_ip.strip()
+            if endpoint:
+                self._state.last_kindle_endpoint = endpoint
             if cleaned_ip and cleaned_ip not in ("127.0.0.1", "::1", "localhost", "testclient"):
                 if self._state.kindle_device_ip != cleaned_ip:
                     self._state.kindle_device_ip = cleaned_ip

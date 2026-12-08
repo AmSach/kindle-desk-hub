@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from kindle_desk_hub.config import AppSettings, detect_local_lan_ip
+from kindle_desk_hub.config import AppSettings, detect_all_lan_ipv4s, detect_local_lan_ip
 from kindle_desk_hub.e_ink_renderer import (
     RenderedFrame,
     render_hosted_image_frame,
@@ -29,9 +29,17 @@ from kindle_desk_hub.e_ink_renderer import (
     render_placeholder_frame,
     render_spotify_lyrics_frame,
     render_table_clock_frame,
+    select_clock_quote,
 )
 from kindle_desk_hub.kindle_push_client import push_png_to_kindle, set_kindle_frontlight
-from kindle_desk_hub.leaderboard_engine import LeaderboardService
+from kindle_desk_hub.leaderboard_engine import (
+    LeaderboardService,
+    add_todo_item,
+    clamp_board_scroll_offset,
+    delete_todo_item,
+    toggle_todo_item,
+    update_todo_item,
+)
 from kindle_desk_hub.pdf_engine import build_opds_catalog_xml, list_pdf_documents, render_pdf_page_frame
 from kindle_desk_hub.spotify_lyrics import (
     SpotifyLyricsService,
@@ -39,7 +47,13 @@ from kindle_desk_hub.spotify_lyrics import (
     exchange_authorization_code,
     generate_pkce_pair,
 )
-from kindle_desk_hub.state_store import DisplayMode, DisplayOrientation, RuntimeState, StateStore
+from kindle_desk_hub.state_store import (
+    DisplayMode,
+    DisplayOrientation,
+    RuntimeState,
+    StateStore,
+    default_startup_todos,
+)
 
 ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -89,14 +103,47 @@ class SpotifyConfigRequest(BaseModel):
 
 
 class LeaderboardConfigRequest(BaseModel):
-    """Request body for updating leaderboard data source or custom entries."""
+    """Request body for updating To-Do / leaderboard data source or entries."""
 
     source: Literal["custom", "github", "json_url"] | None = None
     title: str | None = None
     subtitle: str | None = None
     github_query: str | None = None
     json_url: str | None = None
-    entries: list[dict[str, str | int]] | None = None
+    entries: list[dict[str, object]] | None = None
+    scroll_offset: int | None = Field(default=None, ge=0)
+
+
+class BoardScrollRequest(BaseModel):
+    """Request body for scrolling the Startup To-Do or leaderboard list on Kindle."""
+
+    delta: int | None = None
+    offset: int | None = Field(default=None, ge=0)
+
+
+class TodoAddRequest(BaseModel):
+    """Request body for adding a new Startup To-Do task."""
+
+    name: str
+    priority: str = "P1"
+    subtitle: str = ""
+    prepend: bool = True
+
+
+class TodoIndexRequest(BaseModel):
+    """Request body targeting one To-Do row by zero-based index."""
+
+    index: int = Field(..., ge=0)
+
+
+class TodoUpdateRequest(BaseModel):
+    """Request body for editing an existing To-Do item's fields or completion."""
+
+    index: int = Field(..., ge=0)
+    name: str | None = None
+    priority: str | None = None
+    subtitle: str | None = None
+    done: bool | None = None
 
 
 class KindleTargetRequest(BaseModel):
@@ -319,11 +366,25 @@ class HubFrameCoordinator:
             orientation=runtime_state.display_orientation,
             clock_24h=runtime_state.clock_24h,
         )
-        return rendered, {"clock_24h": runtime_state.clock_24h, "ticker": now_playing_text}
+        from datetime import datetime
+
+        quote_text, quote_author = select_clock_quote(datetime.now())
+        return rendered, {
+            "clock_24h": runtime_state.clock_24h,
+            "ticker": now_playing_text,
+            "quote": quote_text,
+            "quote_author": quote_author,
+        }
 
     def _render_leaderboard_mode(self, runtime_state: RuntimeState) -> tuple[RenderedFrame, dict[str, object]]:
-        """Render live leaderboard table snapshot."""
+        """Render scrollable Startup To-Do or leaderboard snapshot."""
         board = self._leaderboard_service.get_snapshot()
+        visible_cap = 5 if runtime_state.display_orientation != "portrait" else 7
+        clamped_offset = clamp_board_scroll_offset(
+            total_entries=len(board.entries),
+            scroll_offset=runtime_state.board_scroll_offset,
+            visible_rows=visible_cap,
+        )
         rendered = render_leaderboard_frame(
             title=board.title,
             subtitle=board.subtitle,
@@ -333,11 +394,13 @@ class HubFrameCoordinator:
             screen_width=self._settings.screen_width,
             screen_height=self._settings.screen_height,
             orientation=runtime_state.display_orientation,
+            scroll_offset=clamped_offset,
         )
         details = {
             "title": board.title,
             "source": board.source_label,
             "entry_count": len(board.entries),
+            "scroll_offset": clamped_offset,
         }
         return rendered, details
 
@@ -451,6 +514,7 @@ def create_app(
         runtime_state = state_store.snapshot()
         lan_ip = detect_local_lan_ip()
         base_url = f"http://{lan_ip}:{resolved_settings.port}"
+        all_lan_urls = [f"http://{ip_addr}:{resolved_settings.port}" for ip_addr in detect_all_lan_ipv4s()]
         _, frame_details = coordinator.render_active_frame()
         poll_age_seconds = (
             round(time.time() - runtime_state.last_kindle_poll_epoch, 1)
@@ -462,12 +526,15 @@ def create_app(
             "display_orientation": runtime_state.display_orientation,
             "clock_24h": runtime_state.clock_24h,
             "lan_ip": lan_ip,
+            "all_lan_urls": all_lan_urls,
             "server_port": resolved_settings.port,
             "base_url": base_url,
             "opds_url": f"{base_url}/opds",
             "frame_url": f"{base_url}/api/kindle/frame.png",
             "kindle_last_poll_age_s": poll_age_seconds,
             "kindle_connected": poll_age_seconds is not None and poll_age_seconds < 30.0,
+            "kindle_last_endpoint": runtime_state.last_kindle_endpoint,
+            "kindle_last_user_agent": runtime_state.last_kindle_user_agent,
             "firewall_port_open": _probe_firewall_rule_cached(app, resolved_settings.port),
             "kindle_device_ip": runtime_state.kindle_device_ip,
             "kindle_push_port": runtime_state.kindle_push_port,
@@ -503,6 +570,7 @@ def create_app(
                 "github_query": runtime_state.leaderboard_github_query,
                 "json_url": runtime_state.leaderboard_json_url,
                 "entries": runtime_state.leaderboard_entries,
+                "scroll_offset": runtime_state.board_scroll_offset,
             },
             "request_host": str(request.base_url).rstrip("/"),
         }
@@ -545,9 +613,8 @@ def create_app(
         return {"nonce": nonce}
 
     @app.get("/api/kindle/meta")
-    def get_kindle_frame_metadata(request: Request) -> dict[str, object]:
-        """JSON metadata consumed by monitoring tools and Studio live preview."""
-        state_store.record_kindle_poll(request.headers.get("user-agent", "unknown"), client_ip=extract_client_ip(request))
+    def get_kindle_frame_metadata() -> dict[str, object]:
+        """JSON metadata consumed by monitoring tools and Studio browser preview."""
         rendered_frame, details = coordinator.render_active_frame()
         runtime_state = state_store.snapshot()
         return {
@@ -565,8 +632,12 @@ def create_app(
 
     @app.get("/api/kindle/meta.txt", response_class=PlainTextResponse)
     def get_kindle_frame_metadata_text(request: Request) -> PlainTextResponse:
-        """Pipe-delimited metadata endpoint parsed cleanly by POSIX /bin/sh on Kindle."""
-        state_store.record_kindle_poll(request.headers.get("user-agent", "kindle-shell"), client_ip=extract_client_ip(request))
+        """Pipe-delimited metadata endpoint polled by Desk OS and Kindle shell clients."""
+        state_store.record_kindle_poll(
+            request.headers.get("user-agent", "kindle-shell"),
+            client_ip=extract_client_ip(request),
+            endpoint="/api/kindle/meta.txt",
+        )
         rendered_frame, _ = coordinator.render_active_frame()
         runtime_state = state_store.snapshot()
         flag_int = 1 if rendered_frame.full_refresh_recommended else 0
@@ -576,7 +647,11 @@ def create_app(
     @app.get("/api/kindle/frame.png")
     def get_kindle_frame_png(request: Request) -> Response:
         """Return the 1072x1448 grayscale PNG rendered for the Kindle PW3 framebuffer."""
-        state_store.record_kindle_poll(request.headers.get("user-agent", "kindle-frame"), client_ip=extract_client_ip(request))
+        state_store.record_kindle_poll(
+            request.headers.get("user-agent", "kindle-frame"),
+            client_ip=extract_client_ip(request),
+            endpoint="/api/kindle/frame.png",
+        )
         rendered_frame, _ = coordinator.render_active_frame()
         return Response(
             content=rendered_frame.png_bytes,
@@ -589,8 +664,15 @@ def create_app(
         )
 
     @app.get("/api/kindle/preview.png")
-    def get_studio_upright_preview_png() -> Response:
-        """Return upright preview PNG (unrotated in landscape) for the browser Studio UI."""
+    def get_studio_upright_preview_png(request: Request) -> Response:
+        """Return upright preview PNG (unrotated in landscape) for Studio and Desk OS."""
+        client_ip = extract_client_ip(request)
+        if client_ip and client_ip not in ("127.0.0.1", "::1", "localhost"):
+            state_store.record_kindle_poll(
+                request.headers.get("user-agent", "kindle-desk-os"),
+                client_ip=client_ip,
+                endpoint="/api/kindle/preview.png",
+            )
         rendered_frame, _ = coordinator.render_active_frame()
         return Response(
             content=rendered_frame.preview_png_bytes,
@@ -599,8 +681,13 @@ def create_app(
         )
 
     @app.get("/api/kindle/client/{script_name}", response_class=PlainTextResponse)
-    def serve_kindle_client_script(script_name: str) -> PlainTextResponse:
+    def serve_kindle_client_script(script_name: str, request: Request) -> PlainTextResponse:
         """Serve Kindle client Lua/shell files over Wi-Fi so updates avoid slow USB Drive Mode."""
+        state_store.record_kindle_poll(
+            request.headers.get("user-agent", "kindle-ota"),
+            client_ip=extract_client_ip(request),
+            endpoint=f"/api/kindle/client/{script_name}",
+        )
         safe_name = sanitize_filename(script_name)
         allowed_scripts = {
             "desk_os.lua",
@@ -890,7 +977,8 @@ def create_app(
 
     @app.get("/api/leaderboard")
     def get_leaderboard_data() -> dict[str, object]:
-        """Return active leaderboard rows."""
+        """Return active Startup To-Do or leaderboard rows with scroll offset metadata."""
+        runtime_state = state_store.snapshot()
         board = resolved_leaderboard.get_snapshot()
         return {
             "title": board.title,
@@ -898,11 +986,13 @@ def create_app(
             "source_label": board.source_label,
             "updated_label": board.updated_label,
             "entries": board.entries,
+            "scroll_offset": runtime_state.board_scroll_offset,
+            "total_entries": len(board.entries),
         }
 
     @app.post("/api/leaderboard/config")
     def update_leaderboard_config(body: LeaderboardConfigRequest) -> dict[str, object]:
-        """Update leaderboard source, title, query, or custom rows."""
+        """Update To-Do / leaderboard source, title, query, custom rows, or scroll offset."""
         updates: dict[str, object] = {}
         if body.source is not None:
             updates["leaderboard_source"] = body.source
@@ -916,11 +1006,112 @@ def create_app(
             updates["leaderboard_json_url"] = body.json_url.strip()
         if body.entries is not None:
             updates["leaderboard_entries"] = body.entries
+            updates["board_scroll_offset"] = clamp_board_scroll_offset(
+                total_entries=len(body.entries),
+                scroll_offset=state_store.snapshot().board_scroll_offset if body.scroll_offset is None else body.scroll_offset,
+            )
+        elif body.scroll_offset is not None:
+            updates["board_scroll_offset"] = body.scroll_offset
 
         updated = state_store.update(**updates)
         resolved_leaderboard.invalidate_cache()
         state_store.request_full_refresh()
-        return {"source": updated.leaderboard_source, "title": updated.leaderboard_title}
+        return {
+            "source": updated.leaderboard_source,
+            "title": updated.leaderboard_title,
+            "scroll_offset": updated.board_scroll_offset,
+        }
+
+    @app.post("/api/board/scroll")
+    def scroll_board_list(body: BoardScrollRequest) -> dict[str, object]:
+        """Scroll Startup To-Do or leaderboard window across all items cleanly."""
+        runtime_state = state_store.snapshot()
+        board = resolved_leaderboard.get_snapshot()
+        visible_cap = 5 if runtime_state.display_orientation != "portrait" else 7
+        target_offset = body.offset if body.offset is not None else runtime_state.board_scroll_offset + (body.delta or 0)
+        clamped = clamp_board_scroll_offset(
+            total_entries=len(board.entries),
+            scroll_offset=target_offset,
+            visible_rows=visible_cap,
+        )
+        updated = state_store.update(board_scroll_offset=clamped)
+        state_store.request_full_refresh()
+        return {
+            "scroll_offset": updated.board_scroll_offset,
+            "total_entries": len(board.entries),
+            "visible_capacity": visible_cap,
+        }
+
+    @app.post("/api/todos/add")
+    def add_startup_todo(body: TodoAddRequest) -> dict[str, object]:
+        """Add a new Startup To-Do item and refresh Kindle frame."""
+        runtime_state = state_store.snapshot()
+        next_entries = add_todo_item(
+            entries=runtime_state.leaderboard_entries,
+            name=body.name,
+            priority=body.priority,
+            subtitle=body.subtitle,
+            prepend=body.prepend,
+        )
+        updated = state_store.update(
+            leaderboard_source="custom",
+            leaderboard_entries=next_entries,
+            board_scroll_offset=0 if body.prepend else runtime_state.board_scroll_offset,
+        )
+        state_store.request_full_refresh()
+        return {"entries": updated.leaderboard_entries, "scroll_offset": updated.board_scroll_offset}
+
+    @app.post("/api/todos/toggle")
+    def toggle_startup_todo(body: TodoIndexRequest) -> dict[str, object]:
+        """Toggle done/open status of one Startup To-Do item by zero-based index."""
+        runtime_state = state_store.snapshot()
+        next_entries = toggle_todo_item(runtime_state.leaderboard_entries, body.index)
+        updated = state_store.update(leaderboard_source="custom", leaderboard_entries=next_entries)
+        state_store.request_full_refresh()
+        return {"entries": updated.leaderboard_entries}
+
+    @app.post("/api/todos/update")
+    def update_startup_todo_route(body: TodoUpdateRequest) -> dict[str, object]:
+        """Edit title, priority, detail, or completion state of one To-Do row."""
+        runtime_state = state_store.snapshot()
+        next_entries = update_todo_item(
+            entries=runtime_state.leaderboard_entries,
+            item_index=body.index,
+            name=body.name,
+            priority=body.priority,
+            subtitle=body.subtitle,
+            done=body.done,
+        )
+        updated = state_store.update(leaderboard_source="custom", leaderboard_entries=next_entries)
+        state_store.request_full_refresh()
+        return {"entries": updated.leaderboard_entries}
+
+    @app.post("/api/todos/delete")
+    def delete_startup_todo(body: TodoIndexRequest) -> dict[str, object]:
+        """Delete one Startup To-Do item and clamp scroll offset safely."""
+        runtime_state = state_store.snapshot()
+        next_entries = delete_todo_item(runtime_state.leaderboard_entries, body.index)
+        clamped = clamp_board_scroll_offset(len(next_entries), runtime_state.board_scroll_offset)
+        updated = state_store.update(
+            leaderboard_source="custom",
+            leaderboard_entries=next_entries,
+            board_scroll_offset=clamped,
+        )
+        state_store.request_full_refresh()
+        return {"entries": updated.leaderboard_entries, "scroll_offset": updated.board_scroll_offset}
+
+    @app.post("/api/todos/reset")
+    def reset_startup_todos() -> dict[str, object]:
+        """Restore the curated prioritized BAIS Startup To-Do list cleanly."""
+        updated = state_store.update(
+            leaderboard_source="custom",
+            leaderboard_title="BAIS Startup To-Do",
+            leaderboard_subtitle="Prioritized Execution Queue (P0 -> Sprints)",
+            leaderboard_entries=default_startup_todos(),
+            board_scroll_offset=0,
+        )
+        state_store.request_full_refresh()
+        return {"entries": updated.leaderboard_entries, "scroll_offset": 0}
 
     @app.post("/api/kindle/target")
     def update_kindle_target(body: KindleTargetRequest) -> dict[str, object]:
@@ -956,7 +1147,11 @@ def create_app(
         updated = state_store.update(
             kindle_device_ip=detected_ip or state_store.snapshot().kindle_device_ip,
             kindle_push_port=port,
-            last_kindle_poll_epoch=time.time(),
+        )
+        state_store.record_kindle_poll(
+            user_agent=request.headers.get("user-agent", ""),
+            client_ip=detected_ip,
+            endpoint="/api/kindle/register",
         )
         return {"kindle_ip": updated.kindle_device_ip, "kindle_port": updated.kindle_push_port}
 

@@ -42,6 +42,12 @@ def test_end_to_end_wireless_display_routes(tmp_path: Path) -> None:
     assert client.get("/api/health").status_code == 200
     assert "Kindle Desk Hub" in client.get("/").text
 
+    # Confirm Studio browser polling /api/kindle/meta never fakes a real Kindle connection.
+    assert client.get("/api/kindle/meta").status_code == 200
+    initial_status = client.get("/api/status").json()
+    assert initial_status["kindle_connected"] is False
+    assert isinstance(initial_status["all_lan_urls"], list) and initial_status["all_lan_urls"]
+
     secret_resp = client.post(
         "/api/spotify/config",
         json={"client_id": "1234567890abcdef", "sp_dc_cookie": "super-secret-spdc-cookie"},
@@ -57,6 +63,7 @@ def test_end_to_end_wireless_display_routes(tmp_path: Path) -> None:
     parts = meta_txt.text.strip().split("|")
     assert len(parts) == 4
     assert parts[0] == "spotify"
+    assert client.get("/api/status").json()["kindle_connected"] is True
 
     frame_resp = client.get("/api/kindle/frame.png")
     assert frame_resp.status_code == 200
@@ -123,3 +130,24 @@ def test_end_to_end_wireless_display_routes(tmp_path: Path) -> None:
         assert preview_img.size == (DEFAULT_HEIGHT, DEFAULT_WIDTH)
     with Image.open(io.BytesIO(client.get("/api/kindle/frame.png").content)) as hw_img:
         assert hw_img.size == (DEFAULT_WIDTH, DEFAULT_HEIGHT)
+
+    # Step 7: Verify Startup To-Do CRUD, reset, and clamped Kindle scroll endpoints.
+    reset_resp = client.post("/api/todos/reset")
+    assert reset_resp.status_code == 200
+    assert len(reset_resp.json()["entries"]) == 16
+
+    add_resp = client.post("/api/todos/add", json={"name": "Ship Clock Quotes", "priority": "P0 | Test", "subtitle": "E-Ink"})
+    assert add_resp.status_code == 200
+    assert add_resp.json()["entries"][0]["name"] == "Ship Clock Quotes"
+
+    toggle_resp = client.post("/api/todos/toggle", json={"index": 0})
+    assert toggle_resp.status_code == 200
+    assert toggle_resp.json()["entries"][0]["done"] is True
+
+    scroll_resp = client.post("/api/board/scroll", json={"delta": 6})
+    assert scroll_resp.status_code == 200
+    assert scroll_resp.json()["scroll_offset"] == 6
+
+    del_resp = client.post("/api/todos/delete", json={"index": 0})
+    assert del_resp.status_code == 200
+    assert len(del_resp.json()["entries"]) == 16

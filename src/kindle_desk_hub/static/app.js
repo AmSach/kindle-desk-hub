@@ -71,28 +71,93 @@ async function refreshPreviewFrame(forceReload = false) {
   }
 }
 
-async function loadStatus() {
-  const data = await apiJson("/api/status");
-  setActivePanel(data.active_mode);
-  applyOrientationUI(data.display_orientation || "portrait");
-  document.getElementById("clock24hToggle").checked = Boolean(data.clock_24h);
+function updateConnectionTelemetry(data) {
   document.getElementById("lanBaseUrl").textContent = data.base_url;
   document.getElementById("opdsUrl").textContent = data.opds_url;
+
+  const altUrls = Array.isArray(data.all_lan_urls) ? data.all_lan_urls : [data.base_url];
+  document.getElementById("allLanUrlsLabel").textContent = `Reachable on Wi-Fi / Hotspot: ${altUrls.join("  |  ")}`;
+
+  const fwBadge = document.getElementById("firewallBadge");
+  if (data.firewall_port_open === true) {
+    fwBadge.className = "conn-pill ok";
+    fwBadge.textContent = `Firewall :${data.server_port || 8787} Open`;
+  } else {
+    fwBadge.className = "conn-pill warn";
+    fwBadge.textContent = `Firewall Blocks :${data.server_port || 8787} (Run Allow_Firewall_Port_8787.bat)`;
+  }
 
   const liveDot = document.getElementById("liveDot");
   const connLabel = document.getElementById("kindleConnLabel");
   if (data.kindle_connected) {
     liveDot.className = "status-dot online";
-    connLabel.textContent = `Kindle synced ${data.kindle_last_poll_age_s}s ago`;
+    connLabel.className = "conn-pill ok";
+    const ipTag = data.kindle_device_ip ? ` from ${data.kindle_device_ip}` : "";
+    connLabel.textContent = `Kindle synced${ipTag} (${data.kindle_last_poll_age_s}s ago)`;
   } else if (data.firewall_port_open === false) {
     liveDot.className = "status-dot idle";
+    connLabel.className = "conn-pill warn";
     connLabel.textContent = "Firewall blocks :8787 (Run Allow_Firewall_Port_8787.bat)";
   } else {
     liveDot.className = "status-dot idle";
+    connLabel.className = "conn-pill";
     connLabel.textContent = data.kindle_last_poll_age_s !== null
-      ? `Last poll ${data.kindle_last_poll_age_s}s ago`
-      : "Waiting for Kindle poll";
+      ? `Kindle offline (last poll ${data.kindle_last_poll_age_s}s ago)`
+      : "Waiting for real Kindle Wi-Fi poll";
   }
+
+  document.getElementById("activeServerPort").textContent = String(data.server_port || 8787);
+  document.getElementById("lastKindleEndpoint").textContent = data.kindle_last_endpoint || "None yet";
+  document.getElementById("lastCapturedIp").textContent = data.kindle_device_ip || "Not captured";
+}
+
+async function pollConnectionTelemetry() {
+  try {
+    const data = await apiJson("/api/status");
+    updateConnectionTelemetry(data);
+    if (!document.activeElement || document.activeElement.id !== "kindleIpInput") {
+      if (data.kindle_device_ip) {
+        document.getElementById("kindleIpInput").value = data.kindle_device_ip;
+      }
+    }
+  } catch (err) {
+    console.error("Status telemetry refresh failed:", err);
+  }
+}
+
+function updateBrightnessLabel(rawLevel) {
+  const label = document.getElementById("brightnessValLabel");
+  if (!label) return;
+  const level = Number(rawLevel) || 0;
+  label.textContent = level === 0 ? "0 / System" : `${level} / 24`;
+}
+
+function wireCopyChip(codeElementId, labelName) {
+  const codeEl = document.getElementById(codeElementId);
+  if (!codeEl || !codeEl.parentElement) return;
+  const chip = codeEl.parentElement;
+  chip.style.cursor = "pointer";
+  chip.title = `Click to copy ${labelName}`;
+  chip.addEventListener("click", async () => {
+    const text = (codeEl.textContent || "").trim();
+    if (!text || text === "...") return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        showToast(`Copied ${labelName}`);
+      }
+    } catch (err) {
+      console.error("Clipboard copy failed:", err);
+    }
+  });
+}
+
+async function loadStatus() {
+  const data = await apiJson("/api/status");
+  setActivePanel(data.active_mode);
+  applyOrientationUI(data.display_orientation || "portrait");
+  document.getElementById("clock24hToggle").checked = Boolean(data.clock_24h);
+  updateConnectionTelemetry(data);
 
   document.getElementById("spotifyDemoToggle").checked = Boolean(data.spotify_state.demo_mode);
   if (data.spotify_state.redirect_uri) {
@@ -104,7 +169,10 @@ async function loadStatus() {
   document.getElementById("lbSubtitle").value = data.leaderboard_state.subtitle || "";
   document.getElementById("lbGithubQuery").value = data.leaderboard_state.github_query || "";
   document.getElementById("lbJsonUrl").value = data.leaderboard_state.json_url || "";
-  document.getElementById("lbEntriesJson").value = JSON.stringify(data.leaderboard_state.entries || [], null, 2);
+  const lbEntries = data.leaderboard_state.entries || [];
+  const boardOffset = Number(data.leaderboard_state.scroll_offset || 0);
+  document.getElementById("lbEntriesJson").value = JSON.stringify(lbEntries, null, 2);
+  renderTodoList(lbEntries, boardOffset);
   toggleLeaderboardFields();
 
   document.getElementById("pngFitMode").value = data.png_state.fit_mode;
@@ -118,6 +186,10 @@ async function loadStatus() {
 
   document.getElementById("kindleIpInput").value = data.kindle_device_ip || "";
   document.getElementById("kindlePortInput").value = data.kindle_push_port || 8080;
+  const brightnessInput = document.getElementById("kindleBrightnessInput");
+  if (brightnessInput) {
+    updateBrightnessLabel(brightnessInput.value);
+  }
 
   await refreshNowPlaying();
   await refreshPreviewFrame(true);
@@ -128,7 +200,8 @@ async function refreshNowPlaying() {
     const np = await apiJson("/api/spotify/now-playing");
     document.getElementById("npSourceBadge").textContent = np.lyrics_source || "IDLE";
     document.getElementById("npTitle").textContent = np.track_title || "No Track";
-    document.getElementById("npArtist").textContent = np.artist_name || "";
+    const npMetaExtra = np.track_meta_line ? ` | ${np.track_meta_line}` : "";
+    document.getElementById("npArtist").textContent = `${np.artist_name || ""}${npMetaExtra}`;
     const activeCue = (np.cues && np.active_index >= 0 && np.cues[np.active_index])
       ? np.cues[np.active_index].text
       : (np.status_notice || "Waiting for lyrics...");
@@ -143,6 +216,122 @@ function toggleLeaderboardFields() {
   document.getElementById("lbGithubField").classList.toggle("hidden", source !== "github");
   document.getElementById("lbJsonUrlField").classList.toggle("hidden", source !== "json_url");
   document.getElementById("lbEntriesField").classList.toggle("hidden", source !== "custom");
+  const interactive = document.getElementById("todoInteractiveSection");
+  if (interactive) {
+    interactive.classList.toggle("hidden", source !== "custom");
+  }
+}
+
+function renderTodoList(entries, scrollOffset) {
+  const container = document.getElementById("todoScrollList");
+  const badge = document.getElementById("boardWindowBadge");
+  if (!container) return;
+
+  const total = entries.length;
+  const openCount = entries.filter((item) => !item.done && String(item.delta || "").toUpperCase() !== "DONE").length;
+  if (badge) {
+    badge.textContent = `Open ${openCount}/${total} | Kindle Offset ${scrollOffset}`;
+  }
+
+  container.innerHTML = "";
+  if (!entries.length) {
+    container.innerHTML = `<p class="muted">No tasks yet. Add your first priority item above.</p>`;
+    return;
+  }
+
+  entries.forEach((task, idx) => {
+    const isDone = Boolean(task.done) || String(task.delta || "").toUpperCase() === "DONE";
+    const row = document.createElement("div");
+    row.className = `todo-row ${isDone ? "done" : ""}`;
+
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.className = "todo-check";
+    check.checked = isDone;
+    check.addEventListener("change", async () => {
+      await apiJson("/api/todos/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ index: idx }),
+      });
+      await loadStatus();
+    });
+
+    const body = document.createElement("div");
+    body.className = "todo-body";
+
+    const headline = document.createElement("div");
+    headline.className = "todo-headline";
+
+    const badgeEl = document.createElement("span");
+    badgeEl.className = "badge-mono";
+    badgeEl.textContent = `#${task.rank || idx + 1} ${task.score || "P1"}`;
+
+    const titleEl = document.createElement("span");
+    titleEl.className = "todo-title";
+    titleEl.textContent = task.name || "Untitled";
+
+    headline.appendChild(badgeEl);
+    headline.appendChild(titleEl);
+    body.appendChild(headline);
+
+    if (task.subtitle) {
+      const detailEl = document.createElement("div");
+      detailEl.className = "todo-detail";
+      detailEl.textContent = task.subtitle;
+      body.appendChild(detailEl);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "todo-row-actions";
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn-ghost";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", async () => {
+      const nextName = window.prompt("Task title:", task.name || "");
+      if (nextName === null || !nextName.trim()) return;
+      const nextPriority = window.prompt("Priority / Sprint badge:", task.score || "P1");
+      if (nextPriority === null) return;
+      const nextDetail = window.prompt("Task note:", task.subtitle || "");
+      if (nextDetail === null) return;
+      await apiJson("/api/todos/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          index: idx,
+          name: nextName.trim(),
+          priority: nextPriority.trim(),
+          subtitle: nextDetail.trim(),
+        }),
+      });
+      showToast("Task updated");
+      await loadStatus();
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-ghost";
+    delBtn.textContent = "Del";
+    delBtn.addEventListener("click", async () => {
+      await apiJson("/api/todos/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ index: idx }),
+      });
+      showToast("Task deleted");
+      await loadStatus();
+    });
+
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+
+    row.appendChild(check);
+    row.appendChild(body);
+    row.appendChild(actions);
+    container.appendChild(row);
+  });
 }
 
 function renderPngGallery(files, activeFilename) {
@@ -358,8 +547,72 @@ function bindEvents() {
       }),
     });
     await switchMode("leaderboard");
-    showToast("Leaderboard updated");
+    await loadStatus();
+    showToast("To-Do Board updated");
   });
+
+  const addTodoBtn = document.getElementById("addTodoBtn");
+  if (addTodoBtn) {
+    addTodoBtn.addEventListener("click", async () => {
+      const nameInput = document.getElementById("todoAddName");
+      const prioInput = document.getElementById("todoAddPriority");
+      const detailInput = document.getElementById("todoAddDetail");
+      const nameVal = (nameInput.value || "").trim();
+      if (!nameVal) {
+        showToast("Enter a task title first");
+        return;
+      }
+      await apiJson("/api/todos/add", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: nameVal,
+          priority: (prioInput.value || "P1").trim(),
+          subtitle: (detailInput.value || "").trim(),
+          prepend: true,
+        }),
+      });
+      nameInput.value = "";
+      detailInput.value = "";
+      await switchMode("leaderboard");
+      await loadStatus();
+      showToast("Task added & pushed to Kindle");
+    });
+  }
+
+  const scrollUpBtn = document.getElementById("boardScrollUpBtn");
+  if (scrollUpBtn) {
+    scrollUpBtn.addEventListener("click", async () => {
+      await apiJson("/api/board/scroll", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ delta: -3 }),
+      });
+      await loadStatus();
+    });
+  }
+
+  const scrollDownBtn = document.getElementById("boardScrollDownBtn");
+  if (scrollDownBtn) {
+    scrollDownBtn.addEventListener("click", async () => {
+      await apiJson("/api/board/scroll", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ delta: 3 }),
+      });
+      await loadStatus();
+    });
+  }
+
+  const resetTodosBtn = document.getElementById("resetTodosBtn");
+  if (resetTodosBtn) {
+    resetTodosBtn.addEventListener("click", async () => {
+      await apiJson("/api/todos/reset", { method: "POST" });
+      await switchMode("leaderboard");
+      await loadStatus();
+      showToast("Restored prioritized BAIS Startup To-Do backlog");
+    });
+  }
 
   document.getElementById("activatePngBtn").addEventListener("click", () => switchMode("png"));
   ["pngFitMode", "pngDitherToggle", "pngSlideshowToggle", "pngSlideSeconds"].forEach((id) => {
@@ -440,6 +693,15 @@ function bindEvents() {
     }
   });
 
+  const brightnessInput = document.getElementById("kindleBrightnessInput");
+  if (brightnessInput) {
+    brightnessInput.addEventListener("input", (event) => {
+      updateBrightnessLabel(event.target.value);
+    });
+  }
+
+  wireCopyChip("lanBaseUrl", "Desk OS Server URL");
+  wireCopyChip("opdsUrl", "OPDS Catalog URL");
   wireDropzone("pngDropzone", "pngFileInput", "/api/pngs/upload", loadStatus);
   wireDropzone("pdfDropzone", "pdfFileInput", "/api/pdfs/upload", loadStatus);
 }
@@ -452,3 +714,4 @@ setInterval(() => {
     refreshNowPlaying();
   }
 }, 1400);
+setInterval(pollConnectionTelemetry, 4500);

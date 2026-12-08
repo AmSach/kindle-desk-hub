@@ -55,8 +55,8 @@ local https = require("ssl.https")
 local ltn12 = require("ltn12")
 local json = require("rapidjson")
 
-https.TIMEOUT = 4
-http.TIMEOUT = 1.2
+https.TIMEOUT = 2.0
+http.TIMEOUT = 0.8
 
 local DeskOS = {}
 
@@ -66,8 +66,45 @@ SERVER_PORT = tonumber(SERVER_PORT) or 8787
 
 local STATE_PATH = "/mnt/us/desk_hub/desk_os_state.json"
 local SPOTIFY_AUTH_PATH = "/mnt/us/desk_hub/spotify_auth.json"
+local TODO_CACHE_PATH = "/mnt/us/desk_hub/startup_todos.json"
 local LYRICS_CACHE_DIR = "/var/tmp/desk_lyrics_cache"
 local FRAME_CACHE_TMP = "/var/tmp/desk_os_pc_frame.png"
+
+local CLOCK_QUOTES = {
+    { text = "Waste no more time arguing what a good man should be. Be one.", author = "Marcus Aurelius" },
+    { text = "We suffer more often in imagination than in reality.", author = "Seneca" },
+    { text = "Nothing outside yourself can make you stronger. Build from within.", author = "Miyamoto Musashi" },
+    { text = "How long are you going to wait before you demand the best for yourself?", author = "Epictetus" },
+    { text = "He who has a why to live can bear almost any how.", author = "Friedrich Nietzsche" },
+    { text = "The obstacle in the path becomes the path. Within it lies clarity.", author = "Marcus Aurelius" },
+    { text = "Make something people genuinely want.", author = "Paul Graham" },
+    { text = "Play iterated games. All big returns in life come from compound interest.", author = "Naval Ravikant" },
+    { text = "Spend each day trying to be a little wiser than you were when you woke up.", author = "Charlie Munger" },
+    { text = "Real artists ship.", author = "Steve Jobs" },
+    { text = "Character is destiny.", author = "Heraclitus" },
+    { text = "Begin at once to live, and count each separate day as a separate life.", author = "Seneca" },
+    { text = "Knowing is not enough, we must apply. Willing is not enough, we must do.", author = "Johann Wolfgang von Goethe" },
+    { text = "The best way to predict the future is to invent it.", author = "Alan Kay" },
+}
+
+local STARTUP_TODOS_DEFAULT = {
+    { rank = 1, name = "Clean Sandbox untracked files & tag v2.10.2", score = "P0 | Git", delta = "OPEN", subtitle = "Inspect Handwritten_Foundations.* & catboost_info/ in Startup smth smth", done = false },
+    { rank = 2, name = "Push rebased BAIS CI workflows (b06983b, 80ef665)", score = "P0 | CI", delta = "OPEN", subtitle = "Push .github/workflows/ci.yml with workflow scope PAT & clean dirty diff", done = false },
+    { rank = 3, name = "Update Engine README & pyproject for v6.1.0", score = "P0 | Docs", delta = "OPEN", subtitle = "Document linked A1->A2->A3, 17 corpora, 27 roles, 3.42 MB ckpts", done = false },
+    { rank = 4, name = "Run full train.py + 8/8 ci_preflight.py gate", score = "P0 | Gate", delta = "OPEN", subtitle = "Enforce CausalForestDML n_jobs=1 / LOKY_MAX_CPU_COUNT=1 pre-release", done = false },
+    { rank = 5, name = "Publish open-source D2 Offer Protocol spec draft", score = "P0 | D2", delta = "OPEN", subtitle = "JSON-LD 1.1 + Ed25519 cryptographically signed offer schema on GitHub", done = false },
+    { rank = 6, name = "Port remaining SEC XBRL cost-floor helpers to Engine", score = "P1 | Bridge", delta = "OPEN", subtitle = "Complete Startup_Sandbox -> bais-a1-a2-engine harmonization bridge", done = false },
+    { rank = 7, name = "Sprint 1: Unified Event Schema + Kafka + F3 RLS", score = "S1 | Infra", delta = "Wk 1-2", subtitle = "Pydantic v2 contracts, Redpanda/Kafka bus & PostgreSQL tenant firewall", done = false },
+    { rank = 8, name = "Sprint 2: H1 Entity Resolution & H3 Feast Store", score = "S2 | Data", delta = "Wk 3-4", subtitle = "LSH blocking + Neo4j graph sync + DuckDB point-in-time feature store", done = false },
+    { rank = 9, name = "Sprint 3: A1 Buying-Committee Graph Transformer", score = "S3 | Core A1", delta = "Wk 5-6", subtitle = "Heterogeneous edge-type GNN + latent stakeholder predictor (r > 0.45)", done = false },
+    { rank = 10, name = "Sprint 4: A2 Neural CDE + Conformal ETA Engine", score = "S4 | Core A2", delta = "Wk 7-8", subtitle = "S4/Mamba continuous buyer intent + >= 90% split-conformal close ETA", done = false },
+    { rank = 11, name = "Sprint 5: A4 Hawkes Burnout & Silence Guardrail", score = "S5 | Core A4", delta = "Wk 9-10", subtitle = "Multivariate self-exciting fatigue hazard & < 0.2 safe_contact_budget", done = false },
+    { rank = 12, name = "Sprint 6: G3 Deep Survival Deal Slippage Detector", score = "S6 | Core G3", delta = "Wk 11-12", subtitle = "Competing risks DeepHit flagging slippage >= 14d pre-Q-end (AUC>0.82)", done = false },
+    { rank = 13, name = "Sprint 7: G2 Hierarchical Bayesian Forecaster", score = "S7 | Core G2", delta = "Wk 13-14", subtitle = "PyMC partial-pooling quota distributions + Conformal 90% revenue band", done = false },
+    { rank = 14, name = "Sprint 8: H5 TreeSHAP/DiCE & F4 ADWIN Drift Guard", score = "S8 | XAI", delta = "Wk 15-16", subtitle = "Sub-45ms p99 explainer reason codes + e-values covariate drift alerts", done = false },
+    { rank = 15, name = "Sprints 9-11: C3 Uplift, C4 Whittle & E1 CVaR", score = "S9-11 | MVP", delta = "Wk 17-22", subtitle = "CausalForestDML discounting, fatigue bandit & < 15s Morning Briefing", done = false },
+    { rank = 16, name = "Sprint 12: Alpha Hardening, SOC2/DPDP & 3 Pilots", score = "S12 | Launch", delta = "Wk 23-24", subtitle = "1k rep / 5k ep load test, red-team F3 & onboard 3 Pilot B2B SaaS teams", done = false },
+}
 
 os.execute("mkdir -p " .. LYRICS_CACHE_DIR .. " >/dev/null 2>&1")
 
@@ -168,11 +205,13 @@ local CACHED_GW_IP = ""
 local CACHED_GW_TS = 0
 local PC_FAIL_STREAK = 0
 local PC_COOLDOWN_UNTIL = 0
+local LAST_GW_PROBE_TS = 0
 local HTTPS_COOLDOWN_UNTIL = 0
 
-local function read_wifi_ip()
+local function read_wifi_ip(max_age_sec)
     local now_s = os.time()
-    if (now_s - CACHED_WIFI_TS) < 20 and CACHED_WIFI_IP ~= "" then
+    local age_limit = max_age_sec or 15
+    if (now_s - CACHED_WIFI_TS) < age_limit then
         return CACHED_WIFI_IP
     end
     CACHED_WIFI_TS = now_s
@@ -186,7 +225,7 @@ end
 
 local function read_default_gateway()
     local now_s = os.time()
-    if (now_s - CACHED_GW_TS) < 20 and CACHED_GW_IP ~= "" then
+    if (now_s - CACHED_GW_TS) < 25 and CACHED_GW_IP ~= "" then
         return CACHED_GW_IP
     end
     CACHED_GW_TS = now_s
@@ -199,14 +238,14 @@ local function read_default_gateway()
 end
 
 -- =========================================================================
--- NETWORK HELPERS (NON-BLOCKING COOLDOWN TCP PROBE + HTTPS GUARD)
+-- NETWORK HELPERS (NON-BLOCKING COOLDOWN TCP PROBE + WAKE GUARD)
 -- =========================================================================
 
 local function try_tcp_connect(host, port, timeout_sec)
     if not host or host == "" then return false end
     local tcp = socket.tcp()
     if not tcp then return false end
-    tcp:settimeout(timeout_sec or 0.12)
+    tcp:settimeout(timeout_sec or 0.08)
     local ok = tcp:connect(host, port)
     pcall(function() tcp:close() end)
     return ok == 1
@@ -217,25 +256,33 @@ local function fast_tcp_ping(timeout_sec, force_probe)
     if not force_probe and PC_COOLDOWN_UNTIL > now_s then
         return false
     end
-    local t = timeout_sec or 0.12
+    local wifi_ip = read_wifi_ip(6)
+    if wifi_ip == "" then
+        PC_COOLDOWN_UNTIL = now_s + 5
+        return false
+    end
+    local t = timeout_sec or 0.08
     if try_tcp_connect(SERVER_HOST, SERVER_PORT, t) then
         PC_FAIL_STREAK = 0
         PC_COOLDOWN_UNTIL = 0
         return true
     end
-    local gw = read_default_gateway()
-    for _, cand in ipairs({ "192.168.137.1", gw }) do
-        if cand ~= "" and cand ~= SERVER_HOST and try_tcp_connect(cand, SERVER_PORT, t) then
-            SERVER_HOST = cand
-            SERVER_URL = string.format("http://%s:%d", SERVER_HOST, SERVER_PORT)
-            PC_FAIL_STREAK = 0
-            PC_COOLDOWN_UNTIL = 0
-            return true
+    if force_probe or (now_s - LAST_GW_PROBE_TS) >= 25 then
+        LAST_GW_PROBE_TS = now_s
+        local gw = read_default_gateway()
+        for _, cand in ipairs({ "192.168.137.1", gw }) do
+            if cand ~= "" and cand ~= SERVER_HOST and try_tcp_connect(cand, SERVER_PORT, t) then
+                SERVER_HOST = cand
+                SERVER_URL = string.format("http://%s:%d", SERVER_HOST, SERVER_PORT)
+                PC_FAIL_STREAK = 0
+                PC_COOLDOWN_UNTIL = 0
+                return true
+            end
         end
     end
     PC_FAIL_STREAK = PC_FAIL_STREAK + 1
     if PC_FAIL_STREAK >= 2 then
-        PC_COOLDOWN_UNTIL = now_s + 10
+        PC_COOLDOWN_UNTIL = now_s + 14
     end
     return false
 end
@@ -605,10 +652,25 @@ function DeskOS:build_touch_zones()
         end
         return true
     end
+    local on_swipe = function(ges)
+        if not desk_ref.running or not desk_ref.widget then return true end
+        local dir = ges and tostring(ges.direction or "") or ""
+        if desk_ref.state.mode == "leaderboard" then
+            if dir == "north" then
+                local changed, full = desk_ref:scroll_board(2)
+                if changed then UIManager:setDirty(desk_ref.widget, full and "full" or "ui") end
+            elseif dir == "south" then
+                local changed, full = desk_ref:scroll_board(-2)
+                if changed then UIManager:setDirty(desk_ref.widget, full and "full" or "ui") end
+            end
+        end
+        return true
+    end
     return {
         { id = "desk_os_tap", ges = "tap", rate = 5, screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 }, handler = on_press },
         { id = "desk_os_dtap", ges = "double_tap", rate = 5, screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 }, handler = on_press },
         { id = "desk_os_hold", ges = "hold", rate = 3, screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 }, handler = on_press },
+        { id = "desk_os_swipe", ges = "swipe", rate = 5, screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 }, handler = on_swipe },
     }
 end
 
@@ -634,11 +696,17 @@ function DeskOS:run(initial_mode)
     self.spotify_cues = {}
     self.spotify_track_id = ""
     self.leaderboard_items = nil
+    self.board_scroll_offset = tonumber(self.state.board_scroll_offset) or 0
+    self.leaderboard_title = "BAIS Startup To-Do"
     self.pc_frame_hash = ""
     self.status_banner = ""
     self.last_clock_min = os.date("%Y-%m-%d %H:%M")
+    self.last_clock_slot = math.floor(os.time() / 720)
     self.last_clock_net = nil
+    self.last_clock_net_probe_ts = 0
     self.clock_flips = 0
+    self.last_tick_epoch = os.time()
+    self.net_resume_after = 0
     self.pending_mode_sync = true
     self.running = true
     self.launch_koreader = false
@@ -671,6 +739,25 @@ function DeskOS:run(initial_mode)
 
     function DeskWidget:paintTo(bb, x, y)
         desk_ref:paint_framebuffer(bb)
+    end
+
+    function DeskWidget:onSuspend()
+        if desk_ref._tick_cb then
+            UIManager:unschedule(desk_ref._tick_cb)
+        end
+    end
+
+    function DeskWidget:onResume()
+        if not desk_ref.running then return end
+        local now_s = os.time()
+        CACHED_WIFI_TS = 0
+        PC_COOLDOWN_UNTIL = 0
+        -- Defer slow Wi-Fi / TLS polls for 2.5s after wake so touches stay instantaneous!
+        desk_ref.net_resume_after = now_s + 2
+        desk_ref.last_clock_min = ""
+        desk_ref.last_tick_epoch = now_s
+        UIManager:setDirty(self, "ui")
+        desk_ref:schedule_next_tick(0.08)
     end
 
     function DeskWidget:onCloseWidget()
@@ -783,6 +870,20 @@ function DeskOS:sync_wifi_update()
     return true, false
 end
 
+function DeskOS:scroll_board(delta)
+    local items = (self.leaderboard_items and #self.leaderboard_items > 0) and self.leaderboard_items or STARTUP_TODOS_DEFAULT
+    local visible_cap = ((tonumber(self.state.rotation) or 0) == 1) and 5 or 7
+    local max_off = math.max(0, #items - visible_cap)
+    local next_off = math.max(0, math.min(max_off, (self.board_scroll_offset or 0) + (delta or 0)))
+    self.board_scroll_offset = next_off
+    self.state.board_scroll_offset = next_off
+    save_state(self.state)
+    self.pc_frame_hash = ""
+    self.pending_board_scroll = next_off
+    self.pending_mode_sync = true
+    return true, false
+end
+
 function DeskOS:handle_tap(x, y)
     -- Pure lamp exit: tapping anywhere outside toolbar leaves lamp mode or exits cleanly
     for i = #self.hitboxes, 1, -1 do
@@ -810,6 +911,10 @@ function DeskOS:handle_tap(x, y)
                 return true, false
             elseif id == "sync" then
                 return self:sync_wifi_update()
+            elseif id == "board_up" then
+                return self:scroll_board(-2)
+            elseif id == "board_down" then
+                return self:scroll_board(2)
             elseif id == "pdf_prev" then
                 http_fetch(SERVER_URL .. "/api/pdfs/select", "POST", { ["content-type"] = "application/json" }, '{"delta":-1}', 0.8)
                 self.pc_frame_hash = ""
@@ -835,20 +940,54 @@ function DeskOS:handle_tap(x, y)
 end
 
 function DeskOS:background_tick()
+    local now_s = os.time()
+    local wake_gap = now_s - (self.last_tick_epoch or now_s)
+    self.last_tick_epoch = now_s
+
+    -- Detect hardware sleep/wake jump and defer slow network sockets so touches never lag 5s!
+    if wake_gap > 20 then
+        CACHED_WIFI_TS = 0
+        PC_COOLDOWN_UNTIL = 0
+        self.net_resume_after = now_s + 2
+        self.last_clock_min = ""
+        return true, false
+    end
+
     local m = self.state.mode
     local force_probe = self.pending_mode_sync == true
+    local net_allowed = now_s >= (self.net_resume_after or 0)
+
+    if not net_allowed then
+        if m == "clock" then
+            local cur_min = os.date("%Y-%m-%d %H:%M")
+            if cur_min ~= self.last_clock_min then
+                self.last_clock_min = cur_min
+                return true, false
+            end
+        end
+        return false, false
+    end
+
     self.pending_mode_sync = false
 
     if self.pending_orient_sync then
         local orient_val = self.pending_orient_sync
         self.pending_orient_sync = nil
-        if fast_tcp_ping(0.15, true) then
+        if fast_tcp_ping(0.12, true) then
             http_fetch(SERVER_URL .. "/api/orientation", "POST", { ["content-type"] = "application/json" }, '{"orientation":"' .. orient_val .. '"}', 0.5)
         end
     end
 
+    if self.pending_board_scroll ~= nil then
+        local scroll_val = tonumber(self.pending_board_scroll) or 0
+        self.pending_board_scroll = nil
+        if fast_tcp_ping(0.12, true) then
+            http_fetch(SERVER_URL .. "/api/board/scroll", "POST", { ["content-type"] = "application/json" }, '{"offset":' .. tostring(scroll_val) .. "}", 0.5)
+        end
+    end
+
     if force_probe and (m == "spotify" or m == "clock" or m == "leaderboard" or m == "png" or m == "pdf") then
-        if fast_tcp_ping(0.15, true) then
+        if fast_tcp_ping(0.12, true) then
             self.pc_online = true
             http_fetch(SERVER_URL .. "/api/mode", "POST", { ["content-type"] = "application/json" }, '{"mode":"' .. m .. '"}', 0.5)
         end
@@ -856,11 +995,15 @@ function DeskOS:background_tick()
 
     if m == "clock" then
         local cur_min = os.date("%Y-%m-%d %H:%M")
-        local net_now = fast_tcp_ping(0.12, force_probe)
-        self.pc_online = net_now
-        if cur_min ~= self.last_clock_min or net_now ~= self.last_clock_net then
+        local cur_slot = math.floor(now_s / 720)
+        if force_probe or (now_s - (self.last_clock_net_probe_ts or 0)) >= 45 then
+            self.last_clock_net_probe_ts = now_s
+            self.pc_online = fast_tcp_ping(0.08, force_probe)
+        end
+        if cur_min ~= self.last_clock_min or cur_slot ~= self.last_clock_slot or self.pc_online ~= self.last_clock_net then
             self.last_clock_min = cur_min
-            self.last_clock_net = net_now
+            self.last_clock_slot = cur_slot
+            self.last_clock_net = self.pc_online
             self.clock_flips = (self.clock_flips or 0) + 1
             return true, (self.clock_flips % 15 == 0)
         end
@@ -868,13 +1011,24 @@ function DeskOS:background_tick()
     end
     if m == "lamp" then return false, false end
 
-    self.pc_online = fast_tcp_ping(0.12, force_probe)
+    self.pc_online = fast_tcp_ping(0.09, force_probe)
     if self.pc_online then
-        local st, meta = http_fetch(SERVER_URL .. "/api/kindle/meta.txt", "GET", nil, nil, 0.9)
+        -- Silently sync latest spotify_auth.json once if Kindle local file is missing sp_dc
+        if not self._checked_remote_auth then
+            self._checked_remote_auth = true
+            local cur_auth = load_spotify_auth()
+            if (not cur_auth.sp_dc or cur_auth.sp_dc == "") and (not cur_auth.access_token or cur_auth.access_token == "") then
+                local auth_st, auth_json = http_fetch(SERVER_URL .. "/api/spotify/kindle-auth", "GET", nil, nil, 1.2)
+                if auth_st == 200 and auth_json and #auth_json > 10 then
+                    write_file(SPOTIFY_AUTH_PATH, auth_json)
+                end
+            end
+        end
+        local st, meta = http_fetch(SERVER_URL .. "/api/kindle/meta.txt", "GET", nil, nil, 0.8)
         if st == 200 and meta then
             local _, fhash, _, full_f = meta:match("^([^|]*)|([^|]*)|([^|]*)|([^\r\n]*)")
             if fhash and fhash ~= "" and fhash ~= self.pc_frame_hash then
-                local ic, ibytes = http_fetch(SERVER_URL .. "/api/kindle/preview.png", "GET", nil, nil, 2.0)
+                local ic, ibytes = http_fetch(SERVER_URL .. "/api/kindle/preview.png", "GET", nil, nil, 1.6)
                 if ic == 200 and ibytes and #ibytes > 100 then
                     write_file(FRAME_CACHE_TMP, ibytes)
                     self.pc_frame_hash = fhash
@@ -884,7 +1038,7 @@ function DeskOS:background_tick()
         end
     end
 
-    if os.time() < HTTPS_COOLDOWN_UNTIL then
+    if now_s < HTTPS_COOLDOWN_UNTIL then
         return false, false
     end
 
@@ -1077,15 +1231,23 @@ function DeskOS:poll_spotify_sp_dc(sp_dc_cookie)
 
     local cs_body = '{"member_type":"CONNECT_STATE","device":{"device_info":{"capabilities":{"can_be_player":false,"hidden":true}}}}'
     local st, body = http_fetch(
-        "https://gue1-spclient.spotify.com/connect-state/v1/devices/hobs_kindle_desk_hub_01",
-        "PUT", hdrs, cs_body, 2.5
+        "https://spclient.wg.spotify.com/connect-state/v1/devices/hobs_kindle_desk_hub_01",
+        "PUT", hdrs, cs_body, 1.8
     )
+    if st ~= 200 then
+        st, body = http_fetch(
+            "https://gue1-spclient.spotify.com/connect-state/v1/devices/hobs_kindle_desk_hub_01",
+            "PUT", hdrs, cs_body, 1.8
+        )
+    end
     if st == 401 then
         self.sp_web_token = nil
+        self.spotify_status_note = "Spotify token expired - refreshing..."
         return false
     end
     if st ~= 200 or not body or #body < 10 then
         HTTPS_COOLDOWN_UNTIL = os.time() + 10
+        self.spotify_status_note = "Spotify Connect waiting (" .. tostring(st or "offline") .. ")"
         return false
     end
 
@@ -1093,7 +1255,10 @@ function DeskOS:poll_spotify_sp_dc(sp_dc_cookie)
     local ps = (ok and payload and payload.player_state) or nil
     local track_uri = ps and ps.track and tostring(ps.track.uri or "") or ""
     local tid = track_uri:match("spotify:track:([%w]+)")
-    if not tid then return false end
+    if not tid then
+        self.spotify_status_note = "Spotify connected (sp_dc active) - Play any track!"
+        return false
+    end
 
     local meta = self:resolve_sp_dc_track_meta(tid)
     local dur_ms = math.max(1, tonumber(ps.duration) or 1)
@@ -1175,21 +1340,35 @@ function DeskOS:poll_spotify_standalone()
 end
 
 function DeskOS:poll_leaderboard_standalone()
-    local st, body = http_fetch(
-        "https://api.github.com/search/repositories?q=topic:e-ink&sort=stars&order=desc&per_page=6",
-        "GET",
-        { ["User-Agent"] = "KindleDeskOS/1.0", ["Accept"] = "application/vnd.github+json" },
-        nil,
-        2.5
-    )
-    if st == 200 then
-        local ok, data = pcall(json.decode, body)
-        if ok and data and type(data.items) == "table" then
-            self.leaderboard_items = data.items
-            return true
+    if self.pc_online then
+        local st, body = http_fetch(SERVER_URL .. "/api/leaderboard", "GET", nil, nil, 1.2)
+        if st == 200 and body and #body > 10 then
+            local ok, data = pcall(json.decode, body)
+            if ok and data and type(data.entries) == "table" then
+                self.leaderboard_items = data.entries
+                self.leaderboard_title = tostring(data.title or "BAIS Startup To-Do")
+                local remote_off = tonumber(data.scroll_offset)
+                if remote_off ~= nil and remote_off ~= self._last_remote_scroll then
+                    self._last_remote_scroll = remote_off
+                    self.board_scroll_offset = remote_off
+                end
+                write_file(TODO_CACHE_PATH, body)
+                return true
+            end
         end
-    else
-        HTTPS_COOLDOWN_UNTIL = os.time() + 12
+    end
+    if not self.leaderboard_items then
+        local cached = read_file(TODO_CACHE_PATH)
+        if cached and #cached > 10 then
+            local ok_c, parsed_c = pcall(json.decode, cached)
+            if ok_c and parsed_c and type(parsed_c.entries) == "table" then
+                self.leaderboard_items = parsed_c.entries
+                self.leaderboard_title = tostring(parsed_c.title or "BAIS Startup To-Do")
+                return true
+            end
+        end
+        self.leaderboard_items = STARTUP_TODOS_DEFAULT
+        return true
     end
     return false
 end
@@ -1258,7 +1437,7 @@ function DeskOS:paint_framebuffer(bb)
     local tabs = {
         { id = "mode_spotify", key = "spotify", lbl = "SPOTIFY" },
         { id = "mode_clock", key = "clock", lbl = "CLOCK" },
-        { id = "mode_leaderboard", key = "leaderboard", lbl = "BOARD" },
+        { id = "mode_leaderboard", key = "leaderboard", lbl = "TO-DO" },
         { id = "mode_lamp", key = "lamp", lbl = "LAMP" },
         { id = "mode_png", key = "png", lbl = "PNG" },
         { id = "mode_pdf", key = "pdf", lbl = "PDF" },
@@ -1296,20 +1475,25 @@ end
 function DeskOS:render_workspace(bb, W, top_y, work_h, is_land)
     local m = self.state.mode
 
-    -- If PC Studio PNG is available for Spotify / PNG / PDF, blit cleanly inside workspace!
+    -- If PC Studio PNG is available for Spotify / PNG / PDF / To-Do, blit cleanly inside workspace!
+    local has_footer_ctrl = (m == "pdf" or m == "leaderboard")
     if self.pc_online and self.pc_frame_hash ~= "" and (m == "spotify" or m == "png" or m == "pdf" or m == "leaderboard") then
         local ok, img_bb = pcall(function()
-            return RenderImage:renderImageFile(FRAME_CACHE_TMP, false, W - 24, work_h - (m == "pdf" and 78 or 10))
+            return RenderImage:renderImageFile(FRAME_CACHE_TMP, false, W - 24, work_h - (has_footer_ctrl and 78 or 10))
         end)
         if ok and img_bb then
             local bx = math.floor((W - img_bb:getWidth()) / 2)
-            local by = math.floor(top_y + ((work_h - (m == "pdf" and 78 or 0) - img_bb:getHeight()) / 2))
+            local by = math.floor(top_y + ((work_h - (has_footer_ctrl and 78 or 0) - img_bb:getHeight()) / 2))
             bb:blitFrom(img_bb, bx, math.max(top_y, by))
             img_bb:free()
             if m == "pdf" then
                 local font_p = get_font("mono", 14)
                 draw_pill_button(self.hitboxes, bb, 36, top_y + work_h - 70, 240, 60, "< PREV PAGE", false, font_p, "pdf_prev", 12)
                 draw_pill_button(self.hitboxes, bb, W - 276, top_y + work_h - 70, 240, 60, "NEXT PAGE >", false, font_p, "pdf_next", 12)
+            elseif m == "leaderboard" then
+                local font_p = get_font("mono", 14)
+                draw_pill_button(self.hitboxes, bb, 36, top_y + work_h - 70, 240, 60, "^ SCROLL UP", false, font_p, "board_up", 12)
+                draw_pill_button(self.hitboxes, bb, W - 276, top_y + work_h - 70, 240, 60, "SCROLL DOWN v", false, font_p, "board_down", 12)
             end
             return
         end
@@ -1318,26 +1502,46 @@ function DeskOS:render_workspace(bb, W, top_y, work_h, is_land)
     if m == "clock" then
         local hm = os.date("%I:%M"):gsub("^0", "")
         local ampm = os.date("%p")
-        local clk_pt = is_land and 216 or 190
+        local clk_pt = is_land and 180 or 160
         local f_clk = get_font("serif_bold", clk_pt)
         local clk_w, yt_c, yb_c = measure_text(f_clk, hm)
-        while clk_w > (W - 72) and clk_pt > 120 do
+        while clk_w > (W - 72) and clk_pt > 110 do
             clk_pt = clk_pt - 14
             f_clk = get_font("serif_bold", clk_pt)
             clk_w, yt_c, yb_c = measure_text(f_clk, hm)
         end
-        local f_sub = get_font("serif_italic", is_land and 32 or 29)
-        local f_meta = get_font("mono", is_land and 19 or 17)
+        local f_sub = get_font("serif_italic", is_land and 27 or 25)
+        local f_quote = get_font("serif_italic", is_land and 22 or 23)
+        local f_author = get_font("mono", is_land and 15 or 14)
+        local f_meta = get_font("mono", is_land and 16 or 15)
+
+        local quote_idx = (math.floor(os.time() / 720) % #CLOCK_QUOTES) + 1
+        local quote_item = CLOCK_QUOTES[quote_idx]
+        local quote_lines = wrap_lines('"' .. quote_item.text .. '"', f_quote, W - 110, 3)
+
         local date_str = os.date("%A, %B %d, %Y") .. "  (" .. ampm .. ")"
         local _, yt_d, yb_d = measure_text(f_sub, date_str)
-        local total_h = (yt_c + yb_c) + 42 + (yt_d + yb_d) + 38 + 44
-        local cy = top_y + math.max(12, math.floor((work_h - total_h) / 2))
+        local quote_h = (#quote_lines * 46) + 52
+        local total_h = (yt_c + yb_c) + 28 + (yt_d + yb_d) + 34 + quote_h + 44
+        local cy = top_y + math.max(10, math.floor((work_h - total_h) / 2))
+
         draw_centered_text(bb, W / 2, cy, f_clk, hm, BLACK)
-        local date_y = cy + yt_c + yb_c + 42
+        local date_y = cy + yt_c + yb_c + 28
         draw_centered_text(bb, W / 2, date_y, f_sub, date_str, GRAY_DARK, W - 64)
-        local ip = read_wifi_ip()
+
+        local rule_y = date_y + yt_d + yb_d + 22
+        bb:paintRect(math.floor((W / 2) - 96), rule_y, 192, 2, GRAY_MID)
+
+        local qy = rule_y + 18
+        for _, qline in ipairs(quote_lines) do
+            draw_centered_text(bb, W / 2, qy, f_quote, qline, BLACK, W - 80)
+            qy = qy + 46
+        end
+        draw_centered_text(bb, W / 2, qy + 6, f_author, "-- " .. quote_item.author:upper() .. " --", GRAY_DARK, W - 80)
+
+        local ip = read_wifi_ip(15)
         local net_txt = (ip ~= "" and ("Wi-Fi " .. ip) or "Offline Standalone") .. (self.pc_online and "  |  PC Connected" or "")
-        draw_centered_text(bb, W / 2, date_y + yt_d + yb_d + 36, f_meta, net_txt, GRAY_MID, W - 64)
+        draw_centered_text(bb, W / 2, top_y + work_h - 42, f_meta, net_txt, GRAY_MID, W - 64)
         return
     end
 
@@ -1365,8 +1569,9 @@ function DeskOS:render_spotify_standalone(bb, W, top_y, work_h, is_land)
         local f_h = get_font("serif_bold", 32)
         local f_b = get_font("serif", 20)
         local cy = top_y + math.floor(work_h / 2) - 104
+        local notice = self.spotify_status_note or "Play a track on Spotify or tap [SYNC] to fetch sp_dc auth"
         draw_centered_text(bb, W / 2, cy, f_h, "Spotify Ready", BLACK, W - 80)
-        draw_centered_text(bb, W / 2, cy + 82, f_b, "Tap [SYNC] for PC Auth or open firewall port 8787 on Windows", GRAY_DARK, W - 80)
+        draw_centered_text(bb, W / 2, cy + 82, f_b, notice, GRAY_DARK, W - 80)
         draw_centered_text(bb, W / 2, cy + 148, get_font("mono", 15), "PC Target: " .. SERVER_URL, GRAY_MID, W - 80)
         return
     end
@@ -1420,27 +1625,53 @@ function DeskOS:render_spotify_standalone(bb, W, top_y, work_h, is_land)
 end
 
 function DeskOS:render_leaderboard_standalone(bb, W, top_y, work_h, is_land)
-    draw_centered_text(bb, W / 2, top_y + 8, get_font("serif_bold", is_land and 28 or 30), "GitHub Top E-Ink Repositories (Wi-Fi)", BLACK, W - 56)
-    local items = self.leaderboard_items
-    if not items or #items == 0 then
-        draw_centered_text(bb, W / 2, top_y + math.floor(work_h / 2) - 24, get_font("serif_italic", 24), "Fetching live leaderboard...", GRAY_DARK, W - 64)
-        return
-    end
-    local f_name = get_font("serif_bold", is_land and 20 or 22)
-    local f_desc = get_font("serif_italic", is_land and 15 or 16)
-    local ry = top_y + 74
-    local rh = is_land and 122 or 146
-    for i, repo in ipairs(items) do
-        if ry + rh > top_y + work_h then break end
-        local bg = (i == 1) and BLACK or GRAY_LIGHT
-        local fg = (i == 1) and WHITE or BLACK
-        bb:paintRoundedRect(24, ry, W - 48, rh - 12, bg, 12)
-        if i ~= 1 then bb:paintBorder(24, ry, W - 48, rh - 12, 2, BLACK, 12) end
-        local line = string.format("#%d  %s   (%s stars)", i, tostring(repo.full_name or ""), tostring(repo.stargazers_count or 0))
-        draw_left_text(bb, 44, ry + 16, f_name, line, fg, W - 100)
-        draw_left_text(bb, 44, ry + 66, f_desc, tostring(repo.description or ""), i == 1 and GRAY_CARD or GRAY_DARK, W - 100)
+    local items = (self.leaderboard_items and #self.leaderboard_items > 0) and self.leaderboard_items or STARTUP_TODOS_DEFAULT
+    local total = #items
+    local visible_cap = is_land and 5 or 7
+    local max_off = math.max(0, total - visible_cap)
+    local safe_off = math.max(0, math.min(max_off, tonumber(self.board_scroll_offset) or 0))
+    self.board_scroll_offset = safe_off
+
+    local title_txt = self.leaderboard_title or "BAIS Startup To-Do"
+    draw_left_text(bb, 24, top_y + 4, get_font("serif_bold", is_land and 26 or 28), title_txt, BLACK, W - 260)
+    local start_num = total > 0 and (safe_off + 1) or 0
+    local end_num = math.min(total, safe_off + visible_cap)
+    draw_left_text(bb, W - 230, top_y + 12, get_font("mono", 14), string.format("%d-%d OF %d", start_num, end_num, total), GRAY_DARK, 210)
+
+    local f_name = get_font("serif_bold", is_land and 19 or 21)
+    local f_desc = get_font("serif_italic", is_land and 14 or 15)
+    local f_tag = get_font("mono", 13)
+    local footer_h = 72
+    local list_bottom = top_y + work_h - footer_h - 6
+    local ry = top_y + 66
+    local rh = is_land and 112 or 126
+
+    for idx = safe_off + 1, math.min(total, safe_off + visible_cap) do
+        if ry + rh > list_bottom then break end
+        local task = items[idx]
+        local is_done = (task.done == true) or (tostring(task.delta or ""):upper() == "DONE")
+        local is_top = (idx == 1) and (not is_done)
+        local bg = is_top and BLACK or GRAY_LIGHT
+        local fg = is_top and WHITE or (is_done and GRAY_MID or BLACK)
+        local sub_col = is_top and GRAY_CARD or (is_done and GRAY_MID or GRAY_DARK)
+
+        bb:paintRoundedRect(24, ry, W - 48, rh - 10, bg, 12)
+        if not is_top then bb:paintBorder(24, ry, W - 48, rh - 10, 2, BLACK, 12) end
+
+        local prefix = is_done and "[x]" or string.format("#%d", tonumber(task.rank) or idx)
+        draw_left_text(bb, 42, ry + 14, f_name, prefix .. "  " .. tostring(task.name or ""), fg, W - 265)
+        draw_left_text(bb, W - 212, ry + 18, f_tag, tostring(task.score or "P1"), fg, 178)
+        if tostring(task.subtitle or "") ~= "" then
+            draw_left_text(bb, 42, ry + 60, f_desc, tostring(task.subtitle or ""), sub_col, W - 100)
+        end
         ry = ry + rh
     end
+
+    local font_p = get_font("mono", 14)
+    local btn_y = top_y + work_h - footer_h + 6
+    draw_pill_button(self.hitboxes, bb, 24, btn_y, 240, 58, "^ SCROLL UP", safe_off > 0, font_p, "board_up", 12)
+    draw_centered_text(bb, W / 2, btn_y + 18, font_p, "Swipe Up/Down  |  To-Do", GRAY_DARK, W - 540)
+    draw_pill_button(self.hitboxes, bb, W - 264, btn_y, 240, 58, "SCROLL DOWN v", safe_off < max_off, font_p, "board_down", 12)
 end
 
 -- Execute directly when launched via CLI (`./luajit desk_os.lua [mode]`)

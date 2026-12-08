@@ -154,8 +154,23 @@ def _build_virtual_kindle_runtime(hw: VirtualPW3Hardware, tmp_path: Path) -> lua
         hw.http_requests.append((str(method or "GET"), str(url), str(body or "")))
         if url.endswith("/api/health"):
             return 200, '{"status":"ok"}'
+        if url.endswith("/api/board/scroll"):
+            if body:
+                try:
+                    parsed_scroll = json.loads(str(body))
+                    hw.board_scroll_offset = int(parsed_scroll.get("offset", getattr(hw, "board_scroll_offset", 0)))  # type: ignore[attr-defined]
+                except ValueError:
+                    pass
+            return 200, '{"ok":true}'
         if url.endswith("/api/mode") or url.endswith("/api/orientation") or "/api/pdfs/select" in url:
             return 200, '{"ok":true}'
+        if url.endswith("/api/leaderboard"):
+            from kindle_desk_hub.state_store import default_startup_todos
+            return 200, json.dumps({
+                "title": "BAIS Startup To-Do",
+                "entries": default_startup_todos(),
+                "scroll_offset": getattr(hw, "board_scroll_offset", 0),
+            })
         if url.endswith("/api/kindle/meta.txt"):
             # Only act as PC image bridge when explicitly on pdf/png mode so standalone Spotify & Board also render & test!
             return (200, "pdf|hash123|1000|0\n") if getattr(hw, "serve_pc_pdf", False) else (404, "")
@@ -447,6 +462,10 @@ def _build_virtual_kindle_runtime(hw: VirtualPW3Hardware, tmp_path: Path) -> lua
                     elseif act == "SWIPE_DOWN" then
                         for _, z in ipairs(w._zones or {}) do
                             if z.ges == "swipe" then z.handler({ ges = "swipe", direction = "south" }) end
+                        end
+                    elseif act == "SWIPE_UP" then
+                        for _, z in ipairs(w._zones or {}) do
+                            if z.ges == "swipe" then z.handler({ ges = "swipe", direction = "north" }) end
                         end
                     elseif act == nil then
                         local task = self._tasks[1]
@@ -754,3 +773,51 @@ def test_virtual_kindle_standalone_sp_dc_totp_and_color_lyrics(tmp_path: Path) -
     scratch_dir = Path("C:/Users/amans/.gemini/antigravity/brain/56a2b34e-2009-4d1f-904f-1f7439e88e73/scratch")
     if scratch_dir.is_dir():
         (scratch_dir / "vk_spdc_spotify_standalone.png").write_bytes(hw.captures["spdc_spotify_standalone"])
+
+
+def test_virtual_kindle_todo_scroll_swipe_and_resume_responsiveness(tmp_path: Path) -> None:
+    """Verify Startup To-Do tap/swipe scrolls without exiting Desk OS and onResume responds instantly."""
+    hw = VirtualPW3Hardware(system_brightness=4)
+    lua = _build_virtual_kindle_runtime(hw, tmp_path)
+    lua.execute(
+        f"""
+        local chunk, err = loadfile({json.dumps(str(KINDLE_CLIENT_DIR / "desk_os.lua"))})
+        assert(chunk, err)
+        _G.__active_desk_os = chunk()
+        """
+    )
+
+    def swipe_north(h: VirtualPW3Hardware, hb: dict) -> str:
+        return "SWIPE_UP"
+
+    def swipe_south(h: VirtualPW3Hardware, hb: dict) -> str:
+        return "SWIPE_DOWN"
+
+    def trigger_resume(h: VirtualPW3Hardware, hb: dict) -> str:
+        lua.execute("_G.__active_desk_os.widget:onResume()")
+        return "TICK"
+
+    hw.tap_queue = [
+        _tap_button("rotate", "todo_clock_portrait"),
+        _tap_button("mode_leaderboard", "todo_clock_landscape"),
+        lambda h, hb: "TICK",
+        _tap_button("board_down", "todo_list_top"),
+        swipe_north,
+        _tap_button("board_up", "todo_list_scrolled"),
+        swipe_south,
+        _tap_button("board_down"),
+        lambda h, hb: "TICK",
+        trigger_resume,
+        _tap_button("exit"),
+    ]
+    exited_to_books = lua.eval('_G.__active_desk_os:run("clock")')
+    assert exited_to_books is False
+    # Swipe north (+2 -> 4), tap board_up (-2 -> 2), swipe south (-2 -> 0), tap board_down (+2 -> 2) cleanly!
+    assert int(lua.eval("_G.__active_desk_os.board_scroll_offset")) == 2
+    assert any("/api/board/scroll" in u for _, u, _ in hw.http_requests)
+    assert int(lua.eval("_G.__active_desk_os.net_resume_after")) >= int(lua.eval("os.time()"))
+
+    scratch_dir = Path("C:/Users/amans/.gemini/antigravity/brain/56a2b34e-2009-4d1f-904f-1f7439e88e73/scratch")
+    if scratch_dir.is_dir():
+        (scratch_dir / "vk_todo_clock_landscape.png").write_bytes(hw.captures["todo_clock_landscape"])
+        (scratch_dir / "vk_todo_list_scrolled.png").write_bytes(hw.captures["todo_list_scrolled"])

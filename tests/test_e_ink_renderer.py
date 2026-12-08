@@ -240,3 +240,48 @@ def test_leaderboard_and_placeholder_render_cleanly() -> None:
         with Image.open(io.BytesIO(rendered.png_bytes)) as opened_image:
             assert opened_image.size == (DEFAULT_WIDTH, DEFAULT_HEIGHT)
             assert opened_image.mode == "L"
+
+
+def test_table_clock_quotes_rotate_every_12_minutes_and_todo_scroll_renders() -> None:
+    """Table clock quotes stay stable within 12m window and To-Do view renders scrolled tail rows cleanly."""
+    from datetime import datetime
+    from kindle_desk_hub.e_ink_renderer import CLOCK_QUOTES, select_clock_quote
+    from kindle_desk_hub.state_store import default_startup_todos
+
+    q_a, a_a = select_clock_quote(datetime(2026, 12, 9, 3, 12))
+    q_b, _ = select_clock_quote(datetime(2026, 12, 9, 3, 23))
+    q_c, _ = select_clock_quote(datetime(2026, 12, 9, 3, 24))
+    assert len(CLOCK_QUOTES) >= 12
+    assert q_a == q_b
+    assert q_a != q_c
+
+    clock_rendered = render_table_clock_frame(
+        orientation="landscape_right",
+        now_dt=datetime(2026, 12, 9, 3, 15),
+    )
+    todos = default_startup_todos()
+    todos[0]["done"] = True
+    todos[0]["delta"] = "DONE"
+    board_top = render_leaderboard_frame(
+        title="BAIS Startup To-Do",
+        subtitle="Execution Queue",
+        source_label="TODO (15/16)",
+        entries=todos,
+        updated_label="03:35",
+        orientation="landscape_right",
+        scroll_offset=0,
+    )
+    board_scrolled = render_leaderboard_frame(
+        title="BAIS Startup To-Do",
+        subtitle="Execution Queue",
+        source_label="TODO (15/16)",
+        entries=todos,
+        updated_label="03:35",
+        orientation="landscape_right",
+        scroll_offset=10,
+    )
+    assert board_top.preview_png_bytes != board_scrolled.preview_png_bytes
+    with Image.open(io.BytesIO(clock_rendered.preview_png_bytes)) as clk_img:
+        assert clk_img.size == (DEFAULT_HEIGHT, DEFAULT_WIDTH)
+    with Image.open(io.BytesIO(board_scrolled.preview_png_bytes)) as sc_img:
+        assert sc_img.size == (DEFAULT_HEIGHT, DEFAULT_WIDTH)

@@ -697,6 +697,32 @@ def render_spotify_lyrics_frame(
     )
 
 
+CLOCK_QUOTES: tuple[tuple[str, str], ...] = (
+    ("Waste no more time arguing what a good man should be. Be one.", "Marcus Aurelius"),
+    ("We suffer more often in imagination than in reality.", "Seneca"),
+    ("Nothing outside yourself can make you stronger. Build from within.", "Miyamoto Musashi"),
+    ("How long are you going to wait before you demand the best for yourself?", "Epictetus"),
+    ("He who has a why to live can bear almost any how.", "Friedrich Nietzsche"),
+    ("The obstacle in the path becomes the path. Within it lies clarity.", "Marcus Aurelius"),
+    ("Make something people genuinely want.", "Paul Graham"),
+    ("Play iterated games. All big returns in life come from compound interest.", "Naval Ravikant"),
+    ("Spend each day trying to be a little wiser than when you woke up.", "Charlie Munger"),
+    ("Real artists ship.", "Steve Jobs"),
+    ("Character is destiny.", "Heraclitus"),
+    ("Begin at once to live, and count each separate day as a separate life.", "Seneca"),
+    ("Knowing is not enough, we must apply. Willing is not enough, we must do.", "Johann Wolfgang von Goethe"),
+    ("The best way to predict the future is to invent it.", "Alan Kay"),
+)
+
+
+def select_clock_quote(current_dt: datetime, interval_minutes: int = 12) -> tuple[str, str]:
+    """Deterministically pick a curated quote rotating smoothly every 12 minutes."""
+    step_minutes = max(1, interval_minutes)
+    total_minutes = (current_dt.toordinal() * 1440) + (current_dt.hour * 60) + current_dt.minute
+    slot_index = (total_minutes // step_minutes) % len(CLOCK_QUOTES)
+    return CLOCK_QUOTES[slot_index]
+
+
 def render_table_clock_frame(
     now_playing_summary: str = "",
     screen_width: int = DEFAULT_WIDTH,
@@ -704,24 +730,30 @@ def render_table_clock_frame(
     orientation: OrientationMode = "portrait",
     now_dt: datetime | None = None,
     clock_24h: bool = False,
+    quote_text: str | None = None,
+    quote_author: str | None = None,
 ) -> RenderedFrame:
-    """Render a bold oversized editorial desk table clock proportioned for 6-inch e-ink."""
+    """Render a bold oversized editorial desk table clock with rotating quotes."""
     canvas_width, canvas_height = resolve_canvas_dimensions(screen_width, screen_height, orientation)
     is_landscape = orientation != "portrait"
     current_dt = now_dt or datetime.now()
     canvas = Image.new("L", (canvas_width, canvas_height), 255)
     draw_context = ImageDraw.Draw(canvas)
-    horizontal_margin = 32
+    horizontal_margin = 36
     usable_width = canvas_width - (horizontal_margin * 2)
 
     if clock_24h:
         time_main = current_dt.strftime("%H:%M")
-        meridiem_label = "24H STANDALONE"
+        meridiem_label = "24H DESK"
     else:
         time_main = current_dt.strftime("%I:%M").lstrip("0")
         meridiem_label = f"{current_dt.strftime('%p')}  STAND-BY"
 
+    default_quote, default_author = select_clock_quote(current_dt)
+    chosen_quote = (quote_text if quote_text is not None else default_quote).strip()
+    chosen_author = (quote_author if quote_author is not None else default_author).strip()
     date_headline = current_dt.strftime("%A, %B %d, %Y")
+
     cursor_y = draw_header_bar(
         draw_context=draw_context,
         canvas_width=canvas_width,
@@ -730,33 +762,66 @@ def render_table_clock_frame(
         compact_vertical=is_landscape,
     )
 
-    clock_font_size = 390 if is_landscape else 330
+    clock_font_size = 330 if is_landscape else 300
     font_clock = load_font(clock_font_size, "clock")
-    font_date = load_font(58 if is_landscape else 52, "serif_italic")
-    font_footer = load_font(32 if is_landscape else 34, "mono")
+    font_date = load_font(52 if is_landscape else 46, "serif_italic")
+    font_quote = load_font(36 if is_landscape else 38, "serif_italic")
+    font_author = load_font(26 if is_landscape else 28, "mono")
+    font_footer = load_font(30 if is_landscape else 32, "mono")
 
     clock_box = draw_context.textbbox((0, 0), time_main, font=font_clock)
     clock_width = clock_box[2] - clock_box[0]
     clock_height = clock_box[3] - clock_box[1]
     clock_x = ((canvas_width - clock_width) // 2) - clock_box[0]
-    available_mid_height = (canvas_height - 140) - cursor_y
-    clock_y = cursor_y + max(20, (available_mid_height - clock_height - 120) // 2) - clock_box[1]
+
+    date_box = draw_context.textbbox((0, 0), date_headline, font=font_date)
+    date_height = date_box[3] - date_box[1]
+    wrapped_quote = wrap_text_to_width(draw_context, f'"{chosen_quote}"', font_quote, usable_width - 80)[:3]
+    quote_block_height = (len(wrapped_quote) * 48) + 64
+
+    footer_y = canvas_height - 76
+    total_center_height = clock_height + 36 + date_height + 38 + quote_block_height
+    available_mid_height = (footer_y - 26) - cursor_y
+    top_anchor_y = cursor_y + max(14, (available_mid_height - total_center_height) // 2)
+
+    clock_y = top_anchor_y - clock_box[1]
     draw_context.text((clock_x, clock_y), time_main, font=font_clock, fill=10)
 
-    date_y = clock_y + clock_box[1] + clock_height + 50
-    date_box = draw_context.textbbox((0, 0), date_headline, font=font_date)
+    date_y = top_anchor_y + clock_height + 36 - date_box[1]
     date_x = (canvas_width - (date_box[2] - date_box[0])) // 2
-    draw_context.text((date_x, date_y), date_headline, font=font_date, fill=65)
+    draw_context.text((date_x, date_y), date_headline, font=font_date, fill=55)
 
-    footer_y = canvas_height - 82
-    draw_context.line([(horizontal_margin, footer_y - 22), (canvas_width - horizontal_margin, footer_y - 22)], fill=190, width=2)
-    footer_text = now_playing_summary or "Kindle Paperwhite 3  |  Tap screen anytime to exit"
+    divider_y = top_anchor_y + clock_height + 36 + date_height + 28
+    half_rule = 110
+    draw_context.line(
+        [(canvas_width // 2 - half_rule, divider_y), (canvas_width // 2 + half_rule, divider_y)],
+        fill=165,
+        width=2,
+    )
+
+    quote_y = divider_y + 24
+    for quote_line in wrapped_quote:
+        q_box = draw_context.textbbox((0, 0), quote_line, font=font_quote)
+        q_x = (canvas_width - (q_box[2] - q_box[0])) // 2
+        draw_context.text((q_x, quote_y), quote_line, font=font_quote, fill=20)
+        quote_y += 48
+
+    if chosen_author:
+        author_label = f"-- {chosen_author.upper()} --"
+        a_box = draw_context.textbbox((0, 0), author_label, font=font_author)
+        a_x = (canvas_width - (a_box[2] - a_box[0])) // 2
+        draw_context.text((a_x, quote_y + 8), author_label, font=font_author, fill=85)
+
+    draw_context.line([(horizontal_margin, footer_y - 18), (canvas_width - horizontal_margin, footer_y - 18)], fill=190, width=2)
+    footer_text = now_playing_summary or "Kindle Paperwhite 3  |  Quotes rotate every 12m"
     safe_footer = truncate_line_with_ellipsis(draw_context, footer_text, font_footer, usable_width)
     footer_box = draw_context.textbbox((0, 0), safe_footer, font=font_footer)
     footer_x = (canvas_width - (footer_box[2] - footer_box[0])) // 2
     draw_context.text((footer_x, footer_y), safe_footer, font=font_footer, fill=80)
 
-    delta_signature = f"clock|{orientation}|{clock_24h}|{time_main}|{meridiem_label}|{date_headline}|{now_playing_summary}".encode("utf-8")
+    delta_signature = (
+        f"clock|{orientation}|{clock_24h}|{time_main}|{meridiem_label}|{date_headline}|{chosen_quote}|{chosen_author}|{now_playing_summary}"
+    ).encode("utf-8")
     return build_frame_pair(
         upright_canvas=canvas,
         orientation=orientation,
@@ -775,8 +840,9 @@ def render_leaderboard_frame(
     screen_width: int = DEFAULT_WIDTH,
     screen_height: int = DEFAULT_HEIGHT,
     orientation: OrientationMode = "portrait",
+    scroll_offset: int = 0,
 ) -> RenderedFrame:
-    """Render a large readable 300 PPI e-ink leaderboard table in portrait or landscape."""
+    """Render a scrollable 300 PPI e-ink Startup To-Do or leaderboard list."""
     canvas_width, canvas_height = resolve_canvas_dimensions(screen_width, screen_height, orientation)
     is_landscape = orientation != "portrait"
     canvas = Image.new("L", (canvas_width, canvas_height), 255)
@@ -784,40 +850,64 @@ def render_leaderboard_frame(
     horizontal_margin = 32
     usable_width = canvas_width - (horizontal_margin * 2)
 
+    all_entries = list(entries)
+    total_count = len(all_entries)
+    row_height = 114 if is_landscape else 124
+    row_gap = 12 if is_landscape else 14
+
+    header_prefix = "STARTUP TO-DO" if "TODO" in source_label.upper() else "LEADERBOARD"
     cursor_y = draw_header_bar(
         draw_context=draw_context,
         canvas_width=canvas_width,
-        badge_text=f"LEADERBOARD | {source_label.upper()}",
+        badge_text=f"{header_prefix} | {source_label.upper()}",
         right_status_text=updated_label,
         compact_vertical=is_landscape,
     )
 
-    font_title = load_font(58 if is_landscape else 64, "serif_bold")
-    font_sub = load_font(34 if is_landscape else 38, "serif_italic")
-    safe_title = truncate_line_with_ellipsis(draw_context, title or "Leaderboard", font_title, usable_width)
+    font_title = load_font(54 if is_landscape else 60, "serif_bold")
+    font_sub = load_font(32 if is_landscape else 36, "serif_italic")
+    safe_title = truncate_line_with_ellipsis(draw_context, title or "BAIS Startup To-Do", font_title, usable_width)
     draw_context.text((horizontal_margin, cursor_y), safe_title, font=font_title, fill=0)
-    cursor_y += 68 if is_landscape else 76
+    cursor_y += 64 if is_landscape else 72
 
     safe_sub = truncate_line_with_ellipsis(draw_context, subtitle or "", font_sub, usable_width)
     if safe_sub:
         draw_context.text((horizontal_margin, cursor_y), safe_sub, font=font_sub, fill=75)
-        cursor_y += 46 if is_landscape else 54
+        cursor_y += 42 if is_landscape else 50
 
     draw_context.line([(horizontal_margin, cursor_y), (canvas_width - horizontal_margin, cursor_y)], fill=185, width=2)
-    cursor_y += 16 if is_landscape else 22
+    cursor_y += 14 if is_landscape else 18
 
-    normalized_entries = list(entries)[:9]
-    if not normalized_entries:
+    footer_reserved = 68 if total_count > 0 else 28
+    avail_list_height = (canvas_height - footer_reserved) - cursor_y
+    visible_capacity = max(1, (avail_list_height + row_gap) // (row_height + row_gap))
+    max_offset = max(0, total_count - visible_capacity)
+    clamped_offset = max(0, min(int(scroll_offset), max_offset))
+    visible_entries = all_entries[clamped_offset : clamped_offset + visible_capacity]
+
+    if not visible_entries:
         empty_font = load_font(44, "serif")
-        draw_context.text((horizontal_margin, cursor_y + 40), "No leaderboard entries configured yet.", font=empty_font, fill=85)
+        draw_context.text((horizontal_margin, cursor_y + 40), "No Startup To-Do tasks configured yet.", font=empty_font, fill=85)
     else:
         _draw_leaderboard_rows(
             draw_context=draw_context,
-            entries=normalized_entries,
+            entries=visible_entries,
             start_y=cursor_y,
             horizontal_margin=horizontal_margin,
             usable_width=usable_width,
-            max_y=canvas_height - 28,
+            max_y=canvas_height - footer_reserved,
+            is_landscape=is_landscape,
+            global_offset=clamped_offset,
+        )
+        _draw_scroll_footer(
+            draw_context=draw_context,
+            canvas_width=canvas_width,
+            canvas_height=canvas_height,
+            horizontal_margin=horizontal_margin,
+            clamped_offset=clamped_offset,
+            shown_count=len(visible_entries),
+            total_count=total_count,
+            max_offset=max_offset,
             is_landscape=is_landscape,
         )
 
@@ -830,6 +920,28 @@ def render_leaderboard_frame(
     )
 
 
+def _draw_scroll_footer(
+    draw_context: ImageDraw.ImageDraw,
+    canvas_width: int,
+    canvas_height: int,
+    horizontal_margin: int,
+    clamped_offset: int,
+    shown_count: int,
+    total_count: int,
+    max_offset: int,
+    is_landscape: bool,
+) -> None:
+    """Draw compact pagination bar showing visible task window and Kindle scroll cues."""
+    footer_y = canvas_height - 52
+    draw_context.line([(horizontal_margin, footer_y - 12), (canvas_width - horizontal_margin, footer_y - 12)], fill=195, width=2)
+    font_hint = load_font(26 if is_landscape else 28, "mono")
+    start_num = clamped_offset + 1
+    end_num = clamped_offset + shown_count
+    more_hint = "Swipe Up/Down or tap ^ / v" if max_offset > 0 else "All tasks visible"
+    hint_line = f"Showing {start_num}-{end_num} of {total_count}  |  {more_hint}"
+    draw_context.text((horizontal_margin, footer_y), hint_line, font=font_hint, fill=65)
+
+
 def _draw_leaderboard_rows(
     draw_context: ImageDraw.ImageDraw,
     entries: list[dict[str, object]],
@@ -838,13 +950,9 @@ def _draw_leaderboard_rows(
     usable_width: int,
     max_y: int,
     is_landscape: bool,
+    global_offset: int = 0,
 ) -> None:
-    """Draw generously sized leaderboard cards stopping cleanly before bottom boundary."""
-    font_rank = load_font(38 if is_landscape else 42, "serif_bold")
-    font_name = load_font(42 if is_landscape else 46, "bold")
-    font_detail = load_font(29 if is_landscape else 31, "regular")
-    font_score = load_font(36 if is_landscape else 40, "mono")
-    font_delta = load_font(26 if is_landscape else 28, "mono")
+    """Draw generously sized To-Do / leaderboard cards stopping cleanly before bottom bar."""
     row_height = 114 if is_landscape else 124
     row_gap = 12 if is_landscape else 14
     cursor_y = start_y
@@ -852,57 +960,98 @@ def _draw_leaderboard_rows(
     for row_position, entry_item in enumerate(entries):
         if cursor_y + row_height > max_y:
             break
-        row_rank = int(entry_item.get("rank", row_position + 1))
-        row_name = str(entry_item.get("name", "Unknown"))
-        row_score = str(entry_item.get("score", "0"))
-        row_delta = str(entry_item.get("delta", ""))
-        row_subtitle = str(entry_item.get("subtitle", ""))
-
-        is_leader = row_position == 0
-        card_fill = 20 if is_leader else (244 if row_position % 2 == 0 else 255)
-        border_color = 20 if is_leader else 205
-        text_primary = 252 if is_leader else 10
-        text_secondary = 205 if is_leader else 90
-
-        draw_context.rounded_rectangle(
-            [horizontal_margin, cursor_y, horizontal_margin + usable_width, cursor_y + row_height],
-            radius=14,
-            fill=card_fill,
-            outline=border_color,
-            width=2,
+        _draw_single_board_row(
+            draw_context=draw_context,
+            entry_item=entry_item,
+            global_index=global_offset + row_position,
+            row_position=row_position,
+            cursor_y=cursor_y,
+            row_height=row_height,
+            horizontal_margin=horizontal_margin,
+            usable_width=usable_width,
+            is_landscape=is_landscape,
         )
-
-        badge_fill = 250 if is_leader else 30
-        badge_text_color = 15 if is_leader else 250
-        draw_context.rounded_rectangle(
-            [horizontal_margin + 18, cursor_y + 16, horizontal_margin + 96, cursor_y + row_height - 16],
-            radius=10,
-            fill=badge_fill,
-        )
-        rank_label = f"#{row_rank}"
-        rank_box = draw_context.textbbox((0, 0), rank_label, font=font_rank)
-        rank_x = horizontal_margin + 18 + ((78 - (rank_box[2] - rank_box[0])) // 2)
-        draw_context.text((rank_x, cursor_y + ((row_height - (rank_box[3] - rank_box[1])) // 2) - rank_box[1]), rank_label, font=font_rank, fill=badge_text_color)
-
-        score_box = draw_context.textbbox((0, 0), row_score, font=font_score)
-        score_width = score_box[2] - score_box[0]
-        score_x = horizontal_margin + usable_width - 24 - score_width
-        draw_context.text((score_x, cursor_y + 16), row_score, font=font_score, fill=text_primary)
-
-        if row_delta:
-            delta_box = draw_context.textbbox((0, 0), row_delta, font=font_delta)
-            delta_x = horizontal_margin + usable_width - 24 - (delta_box[2] - delta_box[0])
-            draw_context.text((delta_x, cursor_y + row_height - 44), row_delta, font=font_delta, fill=text_secondary)
-
-        name_max_width = max(180, (score_x - 24) - (horizontal_margin + 116))
-        safe_name = truncate_line_with_ellipsis(draw_context, row_name, font_name, name_max_width)
-        draw_context.text((horizontal_margin + 116, cursor_y + 14), safe_name, font=font_name, fill=text_primary)
-
-        if row_subtitle:
-            safe_detail = truncate_line_with_ellipsis(draw_context, row_subtitle, font_detail, name_max_width)
-            draw_context.text((horizontal_margin + 116, cursor_y + row_height - 46), safe_detail, font=font_detail, fill=text_secondary)
-
         cursor_y += row_height + row_gap
+
+
+def _draw_single_board_row(
+    draw_context: ImageDraw.ImageDraw,
+    entry_item: dict[str, object],
+    global_index: int,
+    row_position: int,
+    cursor_y: int,
+    row_height: int,
+    horizontal_margin: int,
+    usable_width: int,
+    is_landscape: bool,
+) -> None:
+    """Render one crisp To-Do or leaderboard row card cleanly at shallow nesting."""
+    font_rank = load_font(36 if is_landscape else 40, "serif_bold")
+    font_name = load_font(40 if is_landscape else 44, "bold")
+    font_detail = load_font(28 if is_landscape else 30, "regular")
+    font_score = load_font(34 if is_landscape else 38, "mono")
+    font_delta = load_font(25 if is_landscape else 27, "mono")
+
+    row_rank = int(entry_item.get("rank", global_index + 1))  # type: ignore[arg-type]
+    row_name = str(entry_item.get("name", "Unknown"))
+    row_score = str(entry_item.get("score", "0"))
+    row_delta = str(entry_item.get("delta", ""))
+    row_subtitle = str(entry_item.get("subtitle", ""))
+    is_done = bool(entry_item.get("done", False)) or row_delta.upper() == "DONE"
+
+    is_leader = (global_index == 0) and (not is_done)
+    card_fill = 20 if is_leader else (245 if row_position % 2 == 0 else 255)
+    border_color = 20 if is_leader else (180 if not is_done else 210)
+    text_primary = 252 if is_leader else (120 if is_done else 10)
+    text_secondary = 205 if is_leader else (145 if is_done else 85)
+
+    draw_context.rounded_rectangle(
+        [horizontal_margin, cursor_y, horizontal_margin + usable_width, cursor_y + row_height],
+        radius=14,
+        fill=card_fill,
+        outline=border_color,
+        width=2,
+    )
+
+    badge_fill = 250 if is_leader else (150 if is_done else 30)
+    badge_text_color = 15 if is_leader else 252
+    draw_context.rounded_rectangle(
+        [horizontal_margin + 18, cursor_y + 16, horizontal_margin + 96, cursor_y + row_height - 16],
+        radius=10,
+        fill=badge_fill,
+    )
+    rank_label = "DONE" if is_done else f"#{row_rank}"
+    rank_box = draw_context.textbbox((0, 0), rank_label, font=font_rank if not is_done else font_delta)
+    rank_font = font_rank if not is_done else font_delta
+    rank_x = horizontal_margin + 18 + ((78 - (rank_box[2] - rank_box[0])) // 2)
+    draw_context.text(
+        (rank_x, cursor_y + ((row_height - (rank_box[3] - rank_box[1])) // 2) - rank_box[1]),
+        rank_label,
+        font=rank_font,
+        fill=badge_text_color,
+    )
+
+    score_box = draw_context.textbbox((0, 0), row_score, font=font_score)
+    score_width = score_box[2] - score_box[0]
+    score_x = horizontal_margin + usable_width - 24 - score_width
+    draw_context.text((score_x, cursor_y + 16), row_score, font=font_score, fill=text_primary)
+
+    if row_delta:
+        delta_box = draw_context.textbbox((0, 0), row_delta, font=font_delta)
+        delta_x = horizontal_margin + usable_width - 24 - (delta_box[2] - delta_box[0])
+        draw_context.text((delta_x, cursor_y + row_height - 44), row_delta, font=font_delta, fill=text_secondary)
+
+    name_max_width = max(180, (score_x - 24) - (horizontal_margin + 116))
+    safe_name = truncate_line_with_ellipsis(draw_context, row_name, font_name, name_max_width)
+    draw_context.text((horizontal_margin + 116, cursor_y + 14), safe_name, font=font_name, fill=text_primary)
+    if is_done:
+        struck_box = draw_context.textbbox((horizontal_margin + 116, cursor_y + 14), safe_name, font=font_name)
+        strike_y = (struck_box[1] + struck_box[3]) // 2
+        draw_context.line([(struck_box[0], strike_y), (struck_box[2], strike_y)], fill=120, width=2)
+
+    if row_subtitle:
+        safe_detail = truncate_line_with_ellipsis(draw_context, row_subtitle, font_detail, name_max_width)
+        draw_context.text((horizontal_margin + 116, cursor_y + row_height - 46), safe_detail, font=font_detail, fill=text_secondary)
 
 
 def render_hosted_image_frame(

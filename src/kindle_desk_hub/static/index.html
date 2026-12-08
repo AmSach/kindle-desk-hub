@@ -23,7 +23,7 @@
       <div class="mode-pills" role="tablist" aria-label="Display mode">
         <button class="mode-pill active" data-mode="spotify" type="button">Spotify Lyrics</button>
         <button class="mode-pill" data-mode="clock" type="button">Table Clock</button>
-        <button class="mode-pill" data-mode="leaderboard" type="button">Leaderboard</button>
+        <button class="mode-pill" data-mode="leaderboard" type="button">Startup To-Do</button>
         <button class="mode-pill" data-mode="png" type="button">Hosted PNGs</button>
         <button class="mode-pill" data-mode="pdf" type="button">PDF Streamer</button>
       </div>
@@ -51,14 +51,18 @@
         </div>
 
         <div class="url-grid">
-          <div class="url-chip">
-            <span class="chip-label">LAN Display Server</span>
+          <div class="url-chip" title="Click to copy LAN Display URL">
+            <span class="chip-label">Desk OS Server (Port 8787)</span>
             <code id="lanBaseUrl">http://127.0.0.1:8787</code>
           </div>
-          <div class="url-chip">
+          <div class="url-chip" title="Click to copy OPDS Catalog URL">
             <span class="chip-label">KOReader OPDS Catalog</span>
             <code id="opdsUrl">http://127.0.0.1:8787/opds</code>
           </div>
+        </div>
+        <div class="lan-alt-row">
+          <span class="hint-mono" id="allLanUrlsLabel">LAN &amp; Hotspot URLs: detecting...</span>
+          <span class="conn-pill" id="firewallBadge">Checking Firewall :8787...</span>
         </div>
 
         <div class="orientation-bar">
@@ -136,28 +140,28 @@
       <article id="panel-leaderboard" class="bento-card mode-panel">
         <div class="card-head">
           <div>
-            <h2>Leaderboard Showcase</h2>
-            <p class="muted">Display custom team/coding boards, live GitHub star rankings, or any external JSON feed on 300 PPI e-ink.</p>
+            <h2>BAIS Startup To-Do List</h2>
+            <p class="muted">Scrollable execution checklist synced with Startup Sandbox &amp; BAIS Engine docs, plus optional GitHub or JSON feed modes.</p>
           </div>
           <button id="activateLeaderboardBtn" class="btn-secondary" type="button">Show on Kindle</button>
         </div>
 
         <div class="form-grid">
           <label class="field">
-            <span>Data Source</span>
+            <span>Board Mode</span>
             <select id="lbSource">
-              <option value="custom">Custom Local Entries</option>
+              <option value="custom">Startup To-Do / Custom List</option>
               <option value="github">Live GitHub Repository Stars</option>
               <option value="json_url">External HTTP JSON Feed</option>
             </select>
           </label>
           <label class="field">
             <span>Board Title</span>
-            <input id="lbTitle" type="text" placeholder="Desk Sprint Leaderboard" />
+            <input id="lbTitle" type="text" placeholder="BAIS Startup To-Do" />
           </label>
           <label class="field">
             <span>Subtitle</span>
-            <input id="lbSubtitle" type="text" placeholder="Updated live via Kindle Desk Hub" />
+            <input id="lbSubtitle" type="text" placeholder="Prioritized Execution Queue (P0 -> Sprints)" />
           </label>
           <label class="field" id="lbGithubField">
             <span>GitHub Search Query</span>
@@ -169,13 +173,33 @@
           </label>
         </div>
 
-        <label class="field full-span" id="lbEntriesField">
-          <span>Custom Entries JSON Array (rank, name, score, delta, subtitle)</span>
+        <div id="todoInteractiveSection" class="todo-interactive-area">
+          <div class="todo-add-grid">
+            <input id="todoAddName" type="text" placeholder="Add task title (e.g. Ship D2 Spec v0.2)..." />
+            <input id="todoAddPriority" type="text" value="P0 | Now" placeholder="P0 | Tag" />
+            <input id="todoAddDetail" type="text" placeholder="Short technical note or repo..." />
+            <button id="addTodoBtn" class="btn-primary" type="button">+ Add Task</button>
+          </div>
+
+          <div class="todo-toolbar">
+            <span id="boardWindowBadge" class="badge-mono">Offset 0</span>
+            <div class="action-row">
+              <button id="boardScrollUpBtn" class="btn-secondary" type="button">Kindle Scroll Up</button>
+              <button id="boardScrollDownBtn" class="btn-secondary" type="button">Kindle Scroll Down</button>
+              <button id="resetTodosBtn" class="btn-ghost" type="button">Reset BAIS Backlog</button>
+            </div>
+          </div>
+
+          <div id="todoScrollList" class="todo-scroll-list" aria-label="Scrollable Startup To-Do List"></div>
+        </div>
+
+        <details class="todo-raw-details" id="lbEntriesField">
+          <summary>Advanced: Raw Custom JSON Array (rank, name, score, delta, subtitle, done)</summary>
           <textarea id="lbEntriesJson" rows="6" spellcheck="false"></textarea>
-        </label>
+        </details>
 
         <div class="action-row">
-          <button id="saveLeaderboardBtn" class="btn-primary" type="button">Save &amp; Render Leaderboard</button>
+          <button id="saveLeaderboardBtn" class="btn-primary" type="button">Save Board Settings</button>
         </div>
       </article>
 
@@ -253,10 +277,24 @@
       <article class="bento-card">
         <div class="card-head">
           <div>
-            <h2>Direct Kindle Push Receiver (Port 8080)</h2>
-            <p class="muted">Auto-fills when your Kindle connects on local Wi-Fi (no Tailscale or manual IP typing needed). Tap "Wireless Receiver :8080" on Kindle to open port 8080.</p>
+            <h2>Desk OS Sync (Port 8787) &amp; Direct Push (:8080)</h2>
+            <p class="muted"><strong>Desk OS</strong> auto-polls PC port 8787 over Wi-Fi or Windows Hotspot (192.168.137.1) and registers its IP automatically. Port 8080 is optional for direct frame pushes.</p>
           </div>
-          <button id="discoverKindleBtn" class="btn-secondary" type="button">Auto-Detect IP</button>
+          <button id="discoverKindleBtn" class="btn-secondary" type="button">Scan :8080</button>
+        </div>
+        <div class="tele-strip" id="kindleLiveTelemetry">
+          <div class="tele-mini">
+            <span class="chip-label">Server Port</span>
+            <code id="activeServerPort">8787</code>
+          </div>
+          <div class="tele-mini">
+            <span class="chip-label">Last Endpoint</span>
+            <code id="lastKindleEndpoint">None yet</code>
+          </div>
+          <div class="tele-mini">
+            <span class="chip-label">Last Kindle IP</span>
+            <code id="lastCapturedIp">Not captured</code>
+          </div>
         </div>
         <div class="form-grid">
           <label class="field">
@@ -264,12 +302,12 @@
             <input id="kindleIpInput" type="text" placeholder="Auto-filled when Kindle connects" />
           </label>
           <label class="field">
-            <span>Kindle Open Port</span>
+            <span>Kindle Push Receiver Port</span>
             <input id="kindlePortInput" type="number" min="1" max="65535" value="8080" />
           </label>
           <label class="field">
-            <span>PW3 Frontlight (0 to 24)</span>
-            <input id="kindleBrightnessInput" type="range" min="0" max="24" step="1" value="12" />
+            <span>Push Frontlight (<span id="brightnessValLabel">0 / System</span>)</span>
+            <input id="kindleBrightnessInput" type="range" min="0" max="24" step="1" value="0" />
           </label>
         </div>
         <div class="action-row">

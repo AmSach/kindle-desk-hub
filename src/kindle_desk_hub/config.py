@@ -49,6 +49,27 @@ def detect_local_lan_ip() -> str:
         probe_socket.close()
 
 
+def detect_all_lan_ipv4s() -> list[str]:
+    """Return active LAN and hotspot IPv4 addresses sorted with the primary route first."""
+    primary_ip = detect_local_lan_ip()
+    discovered: list[str] = []
+    if primary_ip and not primary_ip.startswith("127."):
+        discovered.append(primary_ip)
+
+    try:
+        addr_infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+        for info in addr_infos:
+            candidate_ip = str(info[4][0])
+            if candidate_ip.startswith(("127.", "169.254.")):
+                continue
+            if candidate_ip not in discovered:
+                discovered.append(candidate_ip)
+    except OSError:
+        pass
+
+    return discovered or [primary_ip]
+
+
 @dataclass(frozen=True)
 class AppSettings:
     """Immutable application settings and filesystem directory paths."""

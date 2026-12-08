@@ -50,13 +50,13 @@ body {
 }
 
 .island-nav {
-  width: min(1280px, 100%);
+  width: min(1320px, 100%);
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px 10px 18px;
+  gap: 10px;
+  padding: 9px 14px 9px 16px;
   border-radius: 999px;
   background: rgba(14, 16, 21, 0.78);
   backdrop-filter: blur(16px) saturate(180%);
@@ -67,7 +67,9 @@ body {
 .brand-cluster {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .brand-title {
@@ -111,12 +113,13 @@ body {
 
 .mode-pills {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  flex-wrap: nowrap;
+  gap: 4px;
   padding: 4px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--border-subtle);
+  overflow-x: auto;
 }
 
 .mode-pill {
@@ -125,10 +128,11 @@ body {
   background: transparent;
   color: var(--text-muted);
   font-family: inherit;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
-  padding: 8px 15px;
+  padding: 7px 12px;
   border-radius: 999px;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.28s var(--spring);
 }
@@ -147,11 +151,11 @@ body {
 .studio-shell {
   position: relative;
   z-index: 1;
-  width: min(1280px, 100%);
-  margin: 28px auto 64px;
+  width: min(1320px, 100%);
+  margin: 26px auto 64px;
   padding: 0 20px;
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 410px);
+  grid-template-columns: minmax(0, 1.32fr) minmax(360px, 440px);
   gap: 24px;
   align-items: start;
 }
@@ -244,9 +248,55 @@ h3 {
 
 .url-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 10px;
   margin-top: 16px;
+}
+
+.lan-alt-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.conn-pill.ok {
+  color: var(--accent-emerald);
+  border-color: rgba(46, 229, 157, 0.35);
+  background: rgba(46, 229, 157, 0.08);
+}
+
+.conn-pill.warn {
+  color: var(--accent-amber);
+  border-color: rgba(245, 185, 66, 0.38);
+  background: rgba(245, 185, 66, 0.1);
+}
+
+.tele-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.tele-mini {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tele-mini code {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .orientation-bar {
@@ -303,10 +353,15 @@ h3 {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
+}
+
+.url-chip {
+  cursor: pointer;
 }
 
 .chip-label {
-  font-size: 12px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-muted);
@@ -314,9 +369,11 @@ h3 {
 
 code {
   font-family: "JetBrains Mono", monospace;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--text-primary);
-  word-break: break-all;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .card-head {
@@ -593,6 +650,143 @@ textarea:focus {
   border-color: var(--accent-paper);
 }
 
+.todo-interactive-area {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.todo-add-grid {
+  display: grid;
+  grid-template-columns: 1.8fr 0.85fr 1.5fr auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.todo-add-grid input {
+  width: 100%;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 9px 11px;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.todo-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.todo-scroll-list {
+  max-height: 410px;
+  overflow-y: auto;
+  padding-right: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overscroll-behavior: contain;
+}
+
+.todo-scroll-list::-webkit-scrollbar {
+  width: 7px;
+}
+
+.todo-scroll-list::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+}
+
+.todo-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 10px 12px;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.todo-row:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.todo-row.done {
+  opacity: 0.62;
+}
+
+.todo-row.done .todo-title {
+  text-decoration: line-through;
+}
+
+.todo-check {
+  width: 19px;
+  height: 19px;
+  accent-color: var(--accent-paper);
+  cursor: pointer;
+}
+
+.todo-body {
+  min-width: 0;
+}
+
+.todo-headline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.todo-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.todo-detail {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.todo-row-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.todo-raw-details {
+  margin-top: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.todo-raw-details summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.todo-raw-details textarea {
+  width: 100%;
+  margin-top: 10px;
+  background: #090a0f;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--text-primary);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+}
+
 .preview-column {
   position: sticky;
   top: 86px;
@@ -647,8 +841,12 @@ textarea:focus {
 
 .preview-telemetry {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: 1.05fr 1.25fr 0.9fr;
   gap: 8px;
+}
+
+.preview-telemetry code {
+  font-size: 12.5px;
 }
 
 .toast {
@@ -670,6 +868,11 @@ textarea:focus {
 }
 
 @media (max-width: 980px) {
+  .island-nav {
+    flex-wrap: wrap;
+    border-radius: 22px;
+  }
+
   .studio-shell {
     grid-template-columns: 1fr;
   }
@@ -680,7 +883,9 @@ textarea:focus {
 }
 
 @media (max-width: 640px) {
-  .form-grid {
+  .form-grid,
+  .todo-add-grid,
+  .tele-strip {
     grid-template-columns: 1fr;
   }
 }
