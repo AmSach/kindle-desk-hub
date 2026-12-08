@@ -59,6 +59,18 @@
             <code id="opdsUrl">http://127.0.0.1:8787/opds</code>
           </div>
         </div>
+
+        <div class="orientation-bar">
+          <div class="orientation-pills" role="group" aria-label="Kindle Screen Orientation">
+            <button class="orient-pill active" data-orient="portrait" type="button">Portrait</button>
+            <button class="orient-pill" data-orient="landscape_right" type="button">Landscape (USB Right)</button>
+            <button class="orient-pill" data-orient="landscape_left" type="button">Landscape (USB Left)</button>
+          </div>
+          <label class="toggle-wrap">
+            <input id="clock24hToggle" type="checkbox" />
+            <span>24h Clock</span>
+          </label>
+        </div>
       </article>
 
       <article id="panel-spotify" class="bento-card mode-panel active">
@@ -264,17 +276,17 @@
           <span id="previewModeTag" class="badge-mono">SPOTIFY</span>
         </div>
 
-        <div class="kindle-bezel">
+        <div id="kindleBezel" class="kindle-bezel">
           <div class="kindle-screen-wrap">
-            <img id="kindlePreviewImg" src="/api/kindle/frame.png" alt="Live 1072x1448 Kindle e-ink output preview" />
+            <img id="kindlePreviewImg" src="/api/kindle/preview.png" alt="Live Kindle e-ink output preview" />
           </div>
           <div class="kindle-chin">kindle</div>
         </div>
 
         <div class="preview-telemetry">
           <div class="tele-item">
-            <span class="chip-label">Resolution</span>
-            <code>1072 x 1448 (L)</code>
+            <span class="chip-label">Canvas</span>
+            <code id="previewResolution">1072 x 1448</code>
           </div>
           <div class="tele-item">
             <span class="chip-label">Frame Hash</span>

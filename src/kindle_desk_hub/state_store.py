@@ -16,6 +16,7 @@ from typing import Literal
 from kindle_desk_hub.config import AppSettings
 
 DisplayMode = Literal["spotify", "leaderboard", "png", "pdf"]
+DisplayOrientation = Literal["portrait", "landscape_right", "landscape_left"]
 
 
 @dataclass
@@ -34,6 +35,8 @@ class RuntimeState:
     """Mutable hub state persisted cleanly to JSON inside data/."""
 
     active_mode: DisplayMode = "spotify"
+    display_orientation: DisplayOrientation = "portrait"
+    clock_24h: bool = False
     active_png_filename: str = ""
     png_slideshow_enabled: bool = False
     png_slideshow_seconds: int = 30
@@ -133,10 +136,11 @@ class StateStore:
         """Apply validated field updates and persist immediately to disk."""
         with self._lock:
             previous_mode = self._state.active_mode
+            previous_orientation = self._state.display_orientation
             for field_name, field_value in changes.items():
                 if hasattr(self._state, field_name):
                     setattr(self._state, field_name, field_value)
-            if self._state.active_mode != previous_mode:
+            if self._state.active_mode != previous_mode or self._state.display_orientation != previous_orientation:
                 self._state.mode_changed_epoch = time.time()
                 self._state.force_full_refresh_nonce += 1
             self._save_locked()

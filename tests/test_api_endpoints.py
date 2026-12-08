@@ -90,7 +90,7 @@ def test_end_to_end_wireless_display_routes(tmp_path: Path) -> None:
     assert raw_pdf_resp.status_code == 200
     assert raw_pdf_resp.content.startswith(b"%PDF")
 
-    # Step 5: Switch to Leaderboard mode and verify meta/frame update cleanly.
+    # Step 5: Switch to Leaderboard mode and test Landscape orientation + upright preview.
     lb_resp = client.post(
         "/api/leaderboard/config",
         json={"source": "custom", "title": "QA Board", "entries": [{"rank": 1, "name": "Test", "score": "100"}]},
@@ -98,3 +98,14 @@ def test_end_to_end_wireless_display_routes(tmp_path: Path) -> None:
     assert lb_resp.status_code == 200
     assert client.post("/api/mode", json={"mode": "leaderboard"}).status_code == 200
     assert client.get("/api/kindle/meta").json()["mode"] == "leaderboard"
+
+    orient_resp = client.post("/api/orientation", json={"orientation": "landscape_right", "clock_24h": True})
+    assert orient_resp.status_code == 200
+    assert orient_resp.json()["display_orientation"] == "landscape_right"
+
+    preview_resp = client.get("/api/kindle/preview.png")
+    assert preview_resp.status_code == 200
+    with Image.open(io.BytesIO(preview_resp.content)) as preview_img:
+        assert preview_img.size == (DEFAULT_HEIGHT, DEFAULT_WIDTH)
+    with Image.open(io.BytesIO(client.get("/api/kindle/frame.png").content)) as hw_img:
+        assert hw_img.size == (DEFAULT_WIDTH, DEFAULT_HEIGHT)

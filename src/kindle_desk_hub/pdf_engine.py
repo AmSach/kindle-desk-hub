@@ -20,10 +20,11 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageOps
 from kindle_desk_hub.e_ink_renderer import (
     DEFAULT_HEIGHT,
     DEFAULT_WIDTH,
+    OrientationMode,
     RenderedFrame,
-    compute_bytes_hash,
-    encode_grayscale_png,
+    build_frame_pair,
     load_font,
+    resolve_canvas_dimensions,
     truncate_line_with_ellipsis,
 )
 
@@ -82,22 +83,25 @@ def render_pdf_page_frame(
     contrast_boost: float = 1.25,
     screen_width: int = DEFAULT_WIDTH,
     screen_height: int = DEFAULT_HEIGHT,
+    orientation: OrientationMode = "portrait",
 ) -> tuple[RenderedFrame, int, int]:
-    """Render one PDF page cleanly onto a 1072x1448 e-ink PNG with page footer.
+    """Render one PDF page cleanly onto portrait or landscape e-ink PNG with page footer.
 
     Returns:
         Tuple of (RenderedFrame, clamped_page_index, total_pages).
     """
+    canvas_width, canvas_height = resolve_canvas_dimensions(screen_width, screen_height, orientation)
+
     # Step 1: Open the PDF and clamp requested page index safely to document bounds.
     with fitz.open(pdf_path) as document:
         total_pages = max(1, len(document))
         clamped_page = min(max(0, page_index), total_pages - 1)
         pdf_page = document[clamped_page]
 
-        # Step 2: Compute zoom factor to fit inside 1072x1448 leaving a neat 44px footer strip.
+        # Step 2: Compute zoom factor to fit inside upright target canvas leaving a neat 44px footer strip.
         footer_height = 46
-        target_width = screen_width - 24
-        target_height = screen_height - footer_height - 16
+        target_width = canvas_width - 24
+        target_height = canvas_height - footer_height - 16
         page_rect = pdf_page.rect
         scale_x = target_width / max(1.0, page_rect.width)
         scale_y = target_height / max(1.0, page_rect.height)
@@ -113,31 +117,29 @@ def render_pdf_page_frame(
     # Step 3: Boost contrast gently for crisp e-ink legibility and center on pure white.
     clamped_contrast = min(2.5, max(0.8, contrast_boost))
     rendered_page_image = ImageEnhance.Contrast(rendered_page_image).enhance(clamped_contrast)
-    fitted_page = ImageOps.contain(rendered_page_image, (screen_width - 24, screen_height - 62), method=Image.Resampling.LANCZOS)
+    fitted_page = ImageOps.contain(rendered_page_image, (canvas_width - 24, canvas_height - 62), method=Image.Resampling.LANCZOS)
 
-    canvas = Image.new("L", (screen_width, screen_height), 255)
-    paste_x = (screen_width - fitted_page.width) // 2
-    paste_y = ((screen_height - 46) - fitted_page.height) // 2
+    canvas = Image.new("L", (canvas_width, canvas_height), 255)
+    paste_x = (canvas_width - fitted_page.width) // 2
+    paste_y = ((canvas_height - 46) - fitted_page.height) // 2
     canvas.paste(fitted_page, (paste_x, paste_y))
 
     # Step 4: Draw unobtrusive footer strip showing document name and page counter.
     draw_context = ImageDraw.Draw(canvas)
-    footer_y = screen_height - 42
-    draw_context.line([(28, footer_y - 6), (screen_width - 28, footer_y - 6)], fill=215, width=1)
+    footer_y = canvas_height - 42
+    draw_context.line([(28, footer_y - 6), (canvas_width - 28, footer_y - 6)], fill=215, width=1)
     footer_font = load_font(20, "mono")
     page_counter = f"Page {clamped_page + 1} / {total_pages}"
     counter_box = draw_context.textbbox((0, 0), page_counter, font=footer_font)
     counter_width = counter_box[2] - counter_box[0]
-    safe_name = truncate_line_with_ellipsis(draw_context, pdf_path.name, footer_font, screen_width - counter_width - 88)
+    safe_name = truncate_line_with_ellipsis(draw_context, pdf_path.name, footer_font, canvas_width - counter_width - 88)
     draw_context.text((28, footer_y), safe_name, font=footer_font, fill=100)
-    draw_context.text((screen_width - 28 - counter_width, footer_y), page_counter, font=footer_font, fill=40)
+    draw_context.text((canvas_width - 28 - counter_width, footer_y), page_counter, font=footer_font, fill=40)
 
-    encoded_png = encode_grayscale_png(canvas)
-    rendered_frame = RenderedFrame(
-        png_bytes=encoded_png,
-        content_hash=compute_bytes_hash(encoded_png),
-        width=screen_width,
-        height=screen_height,
+    rendered_frame = build_frame_pair(
+        upright_canvas=canvas,
+        orientation=orientation,
+        delta_signature=None,
         recommended_poll_ms=4000,
         full_refresh_recommended=True,
     )

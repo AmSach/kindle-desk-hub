@@ -32,7 +32,7 @@ from kindle_desk_hub.spotify_lyrics import (
     build_spotify_authorize_url,
     exchange_authorization_code,
 )
-from kindle_desk_hub.state_store import DisplayMode, RuntimeState, StateStore
+from kindle_desk_hub.state_store import DisplayMode, DisplayOrientation, RuntimeState, StateStore
 
 ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -42,6 +42,13 @@ class ModeUpdateRequest(BaseModel):
     """Request body for switching active Kindle display mode."""
 
     mode: DisplayMode
+
+
+class OrientationUpdateRequest(BaseModel):
+    """Request body for changing display orientation or 24-hour clock format."""
+
+    orientation: DisplayOrientation | None = None
+    clock_24h: bool | None = None
 
 
 class PngSelectionRequest(BaseModel):
@@ -153,7 +160,7 @@ class HubFrameCoordinator:
         if runtime_state.active_mode == "spotify":
             frame, details = self._render_spotify_mode(runtime_state)
         elif runtime_state.active_mode == "leaderboard":
-            frame, details = self._render_leaderboard_mode()
+            frame, details = self._render_leaderboard_mode(runtime_state)
         elif runtime_state.active_mode == "png":
             frame, details = self._render_png_mode(runtime_state, lan_url)
         else:
@@ -164,9 +171,12 @@ class HubFrameCoordinator:
         should_full_refresh = frame.full_refresh_recommended or (time.time() - runtime_state.mode_changed_epoch) < 4.0
         final_frame = RenderedFrame(
             png_bytes=frame.png_bytes,
+            preview_png_bytes=frame.preview_png_bytes,
             content_hash=combined_hash,
             width=frame.width,
             height=frame.height,
+            preview_width=frame.preview_width,
+            preview_height=frame.preview_height,
             recommended_poll_ms=frame.recommended_poll_ms,
             full_refresh_recommended=should_full_refresh,
         )
@@ -189,6 +199,8 @@ class HubFrameCoordinator:
             status_notice=snapshot.status_notice,
             screen_width=self._settings.screen_width,
             screen_height=self._settings.screen_height,
+            orientation=runtime_state.display_orientation,
+            clock_24h=runtime_state.clock_24h,
         )
         details = {
             "track_title": snapshot.track_title,
@@ -199,7 +211,7 @@ class HubFrameCoordinator:
         }
         return rendered, details
 
-    def _render_leaderboard_mode(self) -> tuple[RenderedFrame, dict[str, object]]:
+    def _render_leaderboard_mode(self, runtime_state: RuntimeState) -> tuple[RenderedFrame, dict[str, object]]:
         """Render live leaderboard table snapshot."""
         board = self._leaderboard_service.get_snapshot()
         rendered = render_leaderboard_frame(
@@ -210,6 +222,7 @@ class HubFrameCoordinator:
             updated_label=board.updated_label,
             screen_width=self._settings.screen_width,
             screen_height=self._settings.screen_height,
+            orientation=runtime_state.display_orientation,
         )
         details = {
             "title": board.title,
@@ -229,6 +242,7 @@ class HubFrameCoordinator:
                 server_url=lan_url,
                 screen_width=self._settings.screen_width,
                 screen_height=self._settings.screen_height,
+                orientation=runtime_state.display_orientation,
             )
             return placeholder, {"filename": "", "count": 0}
 
@@ -248,6 +262,7 @@ class HubFrameCoordinator:
             dither_enabled=runtime_state.png_dither_enabled,
             screen_width=self._settings.screen_width,
             screen_height=self._settings.screen_height,
+            orientation=runtime_state.display_orientation,
         )
         return rendered, {"filename": chosen_name, "count": len(filenames)}
 
@@ -262,6 +277,7 @@ class HubFrameCoordinator:
                 server_url=f"{lan_url}/opds",
                 screen_width=self._settings.screen_width,
                 screen_height=self._settings.screen_height,
+                orientation=runtime_state.display_orientation,
             )
             return placeholder, {"filename": "", "page": 0, "total_pages": 0}
 
@@ -274,6 +290,7 @@ class HubFrameCoordinator:
             contrast_boost=runtime_state.pdf_contrast_boost,
             screen_width=self._settings.screen_width,
             screen_height=self._settings.screen_height,
+            orientation=runtime_state.display_orientation,
         )
         return rendered, {"filename": chosen_name, "page": clamped_page, "total_pages": total_pages}
 
@@ -332,6 +349,8 @@ def create_app(
         )
         return {
             "active_mode": runtime_state.active_mode,
+            "display_orientation": runtime_state.display_orientation,
+            "clock_24h": runtime_state.clock_24h,
             "lan_ip": lan_ip,
             "server_port": resolved_settings.port,
             "base_url": base_url,
@@ -383,6 +402,22 @@ def create_app(
         updated = state_store.update(active_mode=body.mode)
         return {"active_mode": updated.active_mode, "nonce": updated.force_full_refresh_nonce}
 
+    @app.post("/api/orientation")
+    def update_orientation(body: OrientationUpdateRequest) -> dict[str, object]:
+        """Switch portrait/landscape orientation or 24-hour clock format."""
+        updates: dict[str, object] = {}
+        if body.orientation is not None:
+            updates["display_orientation"] = body.orientation
+        if body.clock_24h is not None:
+            updates["clock_24h"] = body.clock_24h
+        updated = state_store.update(**updates)
+        state_store.request_full_refresh()
+        return {
+            "display_orientation": updated.display_orientation,
+            "clock_24h": updated.clock_24h,
+            "nonce": updated.force_full_refresh_nonce,
+        }
+
     @app.post("/api/kindle/refresh")
     def trigger_full_refresh() -> dict[str, int]:
         """Force the next Kindle poll to run a full ghosting-clearing e-ink flash."""
@@ -397,11 +432,14 @@ def create_app(
         runtime_state = state_store.snapshot()
         return {
             "mode": runtime_state.active_mode,
+            "orientation": runtime_state.display_orientation,
             "hash": rendered_frame.content_hash,
             "poll_ms": rendered_frame.recommended_poll_ms,
             "full_refresh": 1 if rendered_frame.full_refresh_recommended else 0,
             "width": rendered_frame.width,
             "height": rendered_frame.height,
+            "preview_width": rendered_frame.preview_width,
+            "preview_height": rendered_frame.preview_height,
             "details": details,
         }
 
@@ -428,6 +466,16 @@ def create_app(
                 "X-Frame-Hash": rendered_frame.content_hash,
                 "X-Full-Refresh": "1" if rendered_frame.full_refresh_recommended else "0",
             },
+        )
+
+    @app.get("/api/kindle/preview.png")
+    def get_studio_upright_preview_png() -> Response:
+        """Return upright preview PNG (unrotated in landscape) for the browser Studio UI."""
+        rendered_frame, _ = coordinator.render_active_frame()
+        return Response(
+            content=rendered_frame.preview_png_bytes,
+            media_type="image/png",
+            headers={"Cache-Control": "no-store"},
         )
 
     @app.post("/api/pngs/upload")

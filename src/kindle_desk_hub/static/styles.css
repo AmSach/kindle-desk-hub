@@ -233,6 +233,51 @@ h3 {
   margin-top: 16px;
 }
 
+.orientation-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.orientation-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+}
+
+.orient-pill {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 11px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.22s var(--spring);
+}
+
+.orient-pill:hover {
+  color: var(--text-primary);
+}
+
+.orient-pill.active {
+  background: var(--accent-paper);
+  color: #0b0c10;
+  font-weight: 600;
+}
+
 .url-chip,
 .tele-item {
   background: var(--bg-elevated);
@@ -576,6 +621,10 @@ textarea:focus {
   height: auto;
   aspect-ratio: 1072 / 1448;
   object-fit: contain;
+}
+
+.kindle-bezel.landscape .kindle-screen-wrap img {
+  aspect-ratio: 1448 / 1072;
 }
 
 .kindle-chin {

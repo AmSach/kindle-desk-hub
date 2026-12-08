@@ -31,6 +31,7 @@ def test_spotify_lyrics_frame_dimensions_and_delta_hash() -> None:
         lyrics_source="LRCLIB",
         lyric_lines=sample_lines,
         active_line_index=1,
+        current_time_text="1:50 AM",
     )
     frame_same_line = render_spotify_lyrics_frame(
         track_title="Midnight Ink",
@@ -42,6 +43,19 @@ def test_spotify_lyrics_frame_dimensions_and_delta_hash() -> None:
         lyrics_source="LRCLIB",
         lyric_lines=sample_lines,
         active_line_index=1,
+        current_time_text="1:50 AM",
+    )
+    frame_next_minute = render_spotify_lyrics_frame(
+        track_title="Midnight Ink",
+        artist_name="Paperwhite Quartet",
+        album_name="Desk Sessions",
+        progress_ms=5950,
+        duration_ms=180000,
+        is_playing=True,
+        lyrics_source="LRCLIB",
+        lyric_lines=sample_lines,
+        active_line_index=1,
+        current_time_text="1:51 AM",
     )
     frame_next_line = render_spotify_lyrics_frame(
         track_title="Midnight Ink",
@@ -53,6 +67,7 @@ def test_spotify_lyrics_frame_dimensions_and_delta_hash() -> None:
         lyrics_source="LRCLIB",
         lyric_lines=sample_lines,
         active_line_index=2,
+        current_time_text="1:51 AM",
     )
 
     with Image.open(io.BytesIO(frame_early.png_bytes)) as opened_image:
@@ -60,7 +75,46 @@ def test_spotify_lyrics_frame_dimensions_and_delta_hash() -> None:
         assert opened_image.mode == "L"
 
     assert frame_early.content_hash == frame_same_line.content_hash
-    assert frame_early.content_hash != frame_next_line.content_hash
+    assert frame_early.content_hash != frame_next_minute.content_hash
+    assert frame_next_minute.content_hash != frame_next_line.content_hash
+
+
+def test_landscape_mode_renders_wide_preview_and_rotated_hardware_frame() -> None:
+    """Landscape frames render upright 1448x1072 previews and rotate to 1072x1448 for PW3."""
+    landscape_right = render_spotify_lyrics_frame(
+        track_title="Wide Lyrics",
+        artist_name="Desk Quartet",
+        album_name="Landscape",
+        progress_ms=4000,
+        duration_ms=120000,
+        is_playing=True,
+        lyrics_source="DEMO",
+        lyric_lines=["Line one", "Line two"],
+        active_line_index=0,
+        orientation="landscape_right",
+        current_time_text="01:52",
+        clock_24h=True,
+    )
+    landscape_left = render_spotify_lyrics_frame(
+        track_title="Wide Lyrics",
+        artist_name="Desk Quartet",
+        album_name="Landscape",
+        progress_ms=4000,
+        duration_ms=120000,
+        is_playing=True,
+        lyrics_source="DEMO",
+        lyric_lines=["Line one", "Line two"],
+        active_line_index=0,
+        orientation="landscape_left",
+        current_time_text="01:52",
+        clock_24h=True,
+    )
+
+    with Image.open(io.BytesIO(landscape_right.preview_png_bytes)) as preview_img:
+        assert preview_img.size == (DEFAULT_HEIGHT, DEFAULT_WIDTH)
+    with Image.open(io.BytesIO(landscape_right.png_bytes)) as hw_img:
+        assert hw_img.size == (DEFAULT_WIDTH, DEFAULT_HEIGHT)
+    assert landscape_right.png_bytes != landscape_left.png_bytes
 
 
 def test_hosted_png_conversion_contain_and_cover(tmp_path: Path) -> None:

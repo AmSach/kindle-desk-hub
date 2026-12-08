@@ -1,5 +1,6 @@
 const state = {
   activeMode: "spotify",
+  displayOrientation: "portrait",
   lastFrameHash: "",
   activePdfFilename: "",
   activePdfPage: 0,
@@ -44,15 +45,26 @@ async function switchMode(mode) {
   await refreshPreviewFrame(true);
 }
 
+function applyOrientationUI(orientation) {
+  state.displayOrientation = orientation || "portrait";
+  const isLandscape = state.displayOrientation !== "portrait";
+  document.querySelectorAll(".orient-pill").forEach((pill) => {
+    pill.classList.toggle("active", pill.dataset.orient === state.displayOrientation);
+  });
+  document.getElementById("kindleBezel").classList.toggle("landscape", isLandscape);
+  document.getElementById("previewResolution").textContent = isLandscape ? "1448 x 1072" : "1072 x 1448";
+}
+
 async function refreshPreviewFrame(forceReload = false) {
   try {
     const meta = await apiJson("/api/kindle/meta");
+    applyOrientationUI(meta.orientation || "portrait");
     document.getElementById("previewHash").textContent = meta.hash;
     document.getElementById("previewPollMs").textContent = `${meta.poll_ms} ms`;
     document.getElementById("previewModeTag").textContent = String(meta.mode || "").toUpperCase();
     if (forceReload || meta.hash !== state.lastFrameHash) {
       state.lastFrameHash = meta.hash;
-      document.getElementById("kindlePreviewImg").src = `/api/kindle/frame.png?t=${Date.now()}`;
+      document.getElementById("kindlePreviewImg").src = `/api/kindle/preview.png?t=${Date.now()}`;
     }
   } catch (err) {
     console.error("Preview refresh failed:", err);
@@ -62,6 +74,8 @@ async function refreshPreviewFrame(forceReload = false) {
 async function loadStatus() {
   const data = await apiJson("/api/status");
   setActivePanel(data.active_mode);
+  applyOrientationUI(data.display_orientation || "portrait");
+  document.getElementById("clock24hToggle").checked = Boolean(data.clock_24h);
   document.getElementById("lanBaseUrl").textContent = data.base_url;
   document.getElementById("opdsUrl").textContent = data.opds_url;
 
@@ -256,6 +270,29 @@ function wireDropzone(zoneId, inputId, endpoint, onDone) {
 function bindEvents() {
   document.querySelectorAll(".mode-pill").forEach((pill) => {
     pill.addEventListener("click", () => switchMode(pill.dataset.mode));
+  });
+
+  document.querySelectorAll(".orient-pill").forEach((pill) => {
+    pill.addEventListener("click", async () => {
+      const targetOrient = pill.dataset.orient;
+      applyOrientationUI(targetOrient);
+      await apiJson("/api/orientation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orientation: targetOrient }),
+      });
+      showToast(`Orientation: ${targetOrient.replace("_", " ")}`);
+      await refreshPreviewFrame(true);
+    });
+  });
+
+  document.getElementById("clock24hToggle").addEventListener("change", async (event) => {
+    await apiJson("/api/orientation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clock_24h: event.target.checked }),
+    });
+    await refreshPreviewFrame(true);
   });
 
   document.getElementById("refreshFlashBtn").addEventListener("click", async () => {
