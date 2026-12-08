@@ -947,7 +947,8 @@ class SpotifyLyricsService:
             if cs_resp.status_code >= 400:
                 return None
 
-            player_state = cs_resp.json().get("player_state") or {}
+            cs_payload = cs_resp.json()
+            player_state = cs_payload.get("player_state") or {}
             track_obj = player_state.get("track") or {}
             track_uri = str(track_obj.get("uri") or "")
             if not track_uri.startswith("spotify:track:"):
@@ -958,8 +959,10 @@ class SpotifyLyricsService:
             duration_ms = max(1, int(player_state.get("duration") or 1))
             base_pos = int(player_state.get("position_as_of_timestamp") or 0)
             state_ts = int(player_state.get("timestamp") or 0)
+            server_now_ms = int(cs_payload.get("timestamp") or 0) or int(time.time() * 1000)
+            playback_speed = float(player_state.get("playback_speed") or 1.0)
             is_playing = bool(player_state.get("is_playing")) and not bool(player_state.get("is_paused"))
-            elapsed_ms = max(0, int(time.time() * 1000) - state_ts) if (is_playing and state_ts > 0) else 0
+            elapsed_ms = int(max(0, server_now_ms - state_ts) * playback_speed) if (is_playing and state_ts > 0) else 0
             progress_ms = min(duration_ms, base_pos + elapsed_ms)
 
             lyrics_source, lyric_cues = self.resolve_synced_lyrics(

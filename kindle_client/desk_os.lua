@@ -55,6 +55,16 @@ local https = require("ssl.https")
 local ltn12 = require("ltn12")
 local json = require("rapidjson")
 
+local function now_sec()
+    if socket and socket.gettime then
+        local ok, t = pcall(socket.gettime)
+        if ok and tonumber(t) then
+            return tonumber(t)
+        end
+    end
+    return os.time()
+end
+
 https.TIMEOUT = 2.0
 http.TIMEOUT = 0.8
 
@@ -864,22 +874,27 @@ function DeskOS:compute_refresh_interval()
     if m == "clock" then return 4 end
     if m == "lamp" then return 30 end
     if m == "spotify" then
-        -- Sleep cleanly between lyric lines and avoid wasteful 1-second live-seek redraws.
+        -- No live seek bar: wake right at the next lyric line boundary (0.45s..15s) or track end instead of skipping lines.
         local tr = self.spotify_track
         if tr and tr.is_playing then
+            local cur_t = now_sec()
+            local dur_ms = math.max(1, tonumber(tr.duration_ms) or 1)
+            local speed = tonumber(tr.playback_speed) or 1
+            local elapsed_s = math.max(0, cur_t - (self.spotify_synced_epoch or cur_t))
+            local est_ms = math.min(dur_ms, (self.spotify_synced_pos_ms or 0) + (elapsed_s * 1000 * speed))
+            local rem_track_s = math.max(0.5, (dur_ms - est_ms) / 1000)
+            local next_poll_in = math.max(0.5, math.min(15 - (cur_t - (self.last_spotify_net_poll_ts or cur_t)), rem_track_s + 0.35))
             local cues = self.spotify_cues or {}
             if #cues > 0 then
-                local now_s = os.time()
-                local elapsed_s = math.max(0, now_s - (self.spotify_synced_epoch or now_s))
-                local est_ms = math.min(tonumber(tr.duration_ms) or 1, (self.spotify_synced_pos_ms or 0) + (elapsed_s * 1000))
                 local cur_idx = self:compute_active_cue_index(est_ms)
                 local next_cue = cues[cur_idx + 1]
                 if next_cue and next_cue.start_ms then
-                    local wait_s = math.ceil(((tonumber(next_cue.start_ms) or est_ms) - est_ms) / 1000)
-                    return math.max(4, math.min(15, wait_s))
+                    local trigger_ms = (tonumber(next_cue.start_ms) or est_ms) - 250
+                    local wait_s = ((trigger_ms - est_ms) / (1000 * math.max(0.25, speed))) + 0.05
+                    return math.max(0.45, math.min(wait_s, next_poll_in))
                 end
             end
-            return 15
+            return next_poll_in
         end
         if not tr then
             return 5
@@ -1185,25 +1200,31 @@ function DeskOS:background_tick()
     end
 
     if m == "spotify" then
-        -- Sleep between 15s remote polls; repaint when track, play state, cue, or diagnostic note changes.
-        local poll_gap = now_s - (self.last_spotify_net_poll_ts or 0)
+        -- Sleep between 15s remote polls (or until track ends); repaint only on cue, track, play state, or status changes.
+        local cur_t = now_sec()
+        local poll_gap = cur_t - (self.last_spotify_net_poll_ts or 0)
         local poll_budget = (self.spotify_track and not self.spotify_track.is_playing) and 30 or 15
-        if not force_probe and self.spotify_track and poll_gap < poll_budget then
-            if self.spotify_track.is_playing then
-                local elapsed_s = math.max(0, now_s - (self.spotify_synced_epoch or now_s))
-                local est_ms = math.min(
-                    self.spotify_track.duration_ms,
-                    (self.spotify_synced_pos_ms or 0) + (elapsed_s * 1000)
-                )
-                self.spotify_track.progress_ms = est_ms
+        local tr = self.spotify_track
+        local track_ended = false
+        if tr and tr.is_playing then
+            local elapsed_s = math.max(0, cur_t - (self.spotify_synced_epoch or cur_t))
+            local speed = tonumber(tr.playback_speed) or 1
+            local est_ms = math.min(tr.duration_ms, (self.spotify_synced_pos_ms or 0) + (elapsed_s * 1000 * speed))
+            tr.progress_ms = est_ms
+            if est_ms >= (tonumber(tr.duration_ms) or 1) - 300 and poll_gap >= 1.5 then
+                track_ended = true
+            end
+            if (not force_probe) and (not track_ended) and poll_gap < poll_budget then
                 local next_cue_idx = self:compute_active_cue_index(est_ms)
                 if next_cue_idx ~= self.spotify_rendered_cue_idx then
                     return true, false
                 end
+                return false, false
             end
+        elseif (not force_probe) and tr and poll_gap < poll_budget then
             return false, false
         end
-        self.last_spotify_net_poll_ts = now_s
+        self.last_spotify_net_poll_ts = cur_t
         local prev_note = self.spotify_status_note
         local changed = self:poll_spotify_standalone()
         if changed and self.spotify_track then
@@ -1555,6 +1576,7 @@ function DeskOS:poll_spotify_sp_dc(sp_dc_cookie)
         return false
     end
 
+    local cs_done_t = now_sec()
     local ok, payload = pcall(json.decode, body)
     local ps = (ok and payload and payload.player_state) or nil
     local track_uri = ps and ps.track and tostring(ps.track.uri or "") or ""
@@ -1564,15 +1586,24 @@ function DeskOS:poll_spotify_sp_dc(sp_dc_cookie)
         return false
     end
 
-    local meta = self:resolve_sp_dc_track_meta(tid)
     local dur_ms = math.max(1, tonumber(ps.duration) or 1)
     local base_pos = tonumber(ps.position_as_of_timestamp) or 0
     local cs_ts = tonumber(ps.timestamp) or 0
     local is_play = (ps.is_playing == true) and not (ps.is_paused == true)
-    local now_ms = (os.time() * 1000) + (self.sp_clock_offset_ms or 0)
-    local elapsed_ms = (is_play and cs_ts > 0) and math.max(0, now_ms - cs_ts) or 0
-    local prog_ms = math.min(dur_ms, base_pos + elapsed_ms)
+    local speed = tonumber(ps.playback_speed) or (is_play and 1 or 0)
+    -- Use Connect State's own server timestamp so Kindle clock drift never offsets lyric sync!
+    local srv_now_ms = tonumber(payload and payload.timestamp) or 0
+    local elapsed_ms = 0
+    if is_play and cs_ts > 0 then
+        if srv_now_ms > 0 then
+            elapsed_ms = math.max(0, srv_now_ms - cs_ts) * speed
+        else
+            elapsed_ms = math.max(0, ((cs_done_t * 1000) + (self.sp_clock_offset_ms or 0)) - cs_ts) * speed
+        end
+    end
+    local base_prog_ms = math.min(dur_ms, base_pos + elapsed_ms)
 
+    local meta = self:resolve_sp_dc_track_meta(tid)
     if tid ~= self.spotify_track_id then
         local cues = self:fetch_sp_dc_color_lyrics(tid, web_tok, client_tok)
         if #cues == 0 then
@@ -1581,16 +1612,19 @@ function DeskOS:poll_spotify_sp_dc(sp_dc_cookie)
         self.spotify_cues = cues
         self.spotify_track_id = tid
     end
-    self.spotify_synced_epoch = os.time()
-    self.spotify_synced_pos_ms = prog_ms
+    -- Anchor progress to cs_done_t and advance by actual metadata/lyrics fetch duration before painting
+    local render_prog_ms = is_play and math.min(dur_ms, base_prog_ms + math.max(0, (now_sec() - cs_done_t) * 1000 * speed)) or base_prog_ms
+    self.spotify_synced_epoch = cs_done_t
+    self.spotify_synced_pos_ms = base_prog_ms
     self.spotify_track = {
         title = meta.title,
         artist = meta.artist,
         album = meta.album,
         year = meta.year or "",
         cover_path = meta.cover_path,
-        progress_ms = prog_ms,
+        progress_ms = render_prog_ms,
         duration_ms = dur_ms,
+        playback_speed = speed,
         is_playing = is_play,
         source_tag = (#self.spotify_cues > 0) and "SPOTIFY CONNECT" or "LRCLIB",
     }
@@ -1965,7 +1999,7 @@ function DeskOS:render_workspace(bb, W, top_y, work_h, is_land)
     -- If PC Studio PNG is available for Spotify / PNG / PDF, blit cleanly inside workspace.
     -- To-Do renders natively from editable /mnt/us/desk_hub/todo.txt with direct tap-to-toggle.
     local has_footer_ctrl = (m == "pdf")
-    if self.pc_online and self.pc_frame_hash ~= "" and (m == "spotify" or m == "png" or m == "pdf") then
+    if self.pc_online and self.pc_frame_hash ~= "" and ((m == "png" or m == "pdf") or (m == "spotify" and not self.spotify_track)) then
         local ok, img_bb = pcall(function()
             return RenderImage:renderImageFile(FRAME_CACHE_TMP, false, W - 24, work_h - (has_footer_ctrl and 78 or 10))
         end)

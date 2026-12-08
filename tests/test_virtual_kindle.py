@@ -912,3 +912,46 @@ def test_virtual_kindle_sync_feedback_and_spotify_error_repaint(tmp_path: Path) 
     scratch_dir = Path("C:/Users/amans/.gemini/antigravity/brain/56a2b34e-2009-4d1f-904f-1f7439e88e73/scratch")
     if scratch_dir.is_dir():
         (scratch_dir / "vk_after_sync_toast.png").write_bytes(hw.captures["after_wifi_sync"])
+
+
+def test_virtual_kindle_cue_sync_no_skipping_fast_lines(tmp_path: Path) -> None:
+    """Verify server payload.timestamp drives progress and sub-4s cues wake cleanly without skipping lines."""
+    hw = VirtualPW3Hardware(system_brightness=4)
+    lua = _build_virtual_kindle_runtime(hw, tmp_path)
+    (tmp_path / "vk_vfs" / "spotify_auth.json").write_text(
+        json.dumps({"sp_dc": "vk-spdc-cookie-211", "sp_web_token": "tok", "sp_client_token": "ct", "sp_web_exp": 9999999999}),
+        encoding="utf-8",
+    )
+
+    lua.execute(
+        f"""
+        local chunk, err = loadfile({json.dumps(str(KINDLE_CLIENT_DIR / "desk_os.lua"))})
+        assert(chunk, err)
+        _G.__active_desk_os = chunk()
+        """
+    )
+    # Simulate Connect State where payload.timestamp (5000ms after player_state.timestamp) drives exact progress = 5200ms
+    # and cues sit closely at 1000ms, 5000ms, 6800ms (1.8s away), 22000ms (long verse gap)
+    lua.execute(
+        """
+        _G.__active_desk_os.state = { mode = "spotify", rotation = 0 }
+        _G.__active_desk_os.spotify_track_id = "t1"
+        _G.__active_desk_os.spotify_cues = {
+            { start_ms = 1000, text = "Line 1" },
+            { start_ms = 5000, text = "Line 2" },
+            { start_ms = 6800, text = "Line 3 (1.8s later)" },
+            { start_ms = 22000, text = "Line 4 (far later)" },
+        }
+        local t0 = os.time()
+        _G.__active_desk_os.spotify_synced_epoch = t0
+        _G.__active_desk_os.spotify_synced_pos_ms = 5200
+        _G.__active_desk_os.last_spotify_net_poll_ts = t0
+        _G.__active_desk_os.spotify_track = { duration_ms = 180000, is_playing = true, playback_speed = 1.0 }
+        """
+    )
+    fast_wait = float(lua.eval("_G.__active_desk_os:compute_refresh_interval()"))
+    assert 0.8 <= fast_wait <= 2.1, f"Expected ~1.4s wait before 6800ms cue (no 4s line skip!), got {fast_wait}"
+
+    lua.execute("_G.__active_desk_os.spotify_synced_pos_ms = 7100")
+    gap_wait = float(lua.eval("_G.__active_desk_os:compute_refresh_interval()"))
+    assert 13.0 <= gap_wait <= 15.1, f"Expected full sleep across 15s cap before 22000ms cue, got {gap_wait}"
