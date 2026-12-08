@@ -2,6 +2,8 @@ param(
     [int]$Port = 8787
 )
 
+$ErrorActionPreference = "Stop"
+
 $ruleName = "Kindle Desk Hub Wireless Display ($Port)"
 $existing = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
 if ($existing) {
