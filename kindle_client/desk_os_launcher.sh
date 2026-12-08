@@ -50,9 +50,9 @@ cleanup() {
         killall -CONT awesome >/dev/null 2>&1 || true
     fi
     if [ "${PILLOW_DISABLED}" -eq 1 ]; then
-        if [ -f "${FB_DUMP}" ]; then
-            cat "${FB_DUMP}" >/dev/fb0 2>/dev/null || true
-            rm -f "${FB_DUMP}"
+        rm -f "${FB_DUMP}"
+        if [ -x "${FBINK_BIN}" ]; then
+            "${FBINK_BIN}" -q -f -c -m -M "Exiting Desk OS..." >/dev/null 2>&1 || true
         fi
         lipc-set-prop com.lab126.pillow disableEnablePillow enable >/dev/null 2>&1 || true
         lipc-set-prop com.lab126.appmgrd start app://com.lab126.booklet.home >/dev/null 2>&1 || true

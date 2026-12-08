@@ -206,7 +206,7 @@ def _build_virtual_kindle_runtime(hw: VirtualPW3Hardware, tmp_path: Path) -> lua
                 hitboxes_ref[str(entry["id"])] = (int(entry["x1"]), int(entry["y1"]), int(entry["x2"]), int(entry["y2"]))
 
         if not hw.tap_queue:
-            return "SWIPE_DOWN"
+            return _tap_button("exit")(hw, hitboxes_ref)
         action = hw.tap_queue.pop(0)
         res = action(hw, hitboxes_ref)
         if res is None:
@@ -552,27 +552,33 @@ def test_virtual_kindle_desk_os_full_hardware_journey(tmp_path: Path) -> None:
         """
     )
 
+    def fire_tick(h: VirtualPW3Hardware, hb: dict) -> str:
+        return "TICK"
+
     def advance_clock_minute(h: VirtualPW3Hardware, hb: dict) -> str:
         # Simulate minute rollover by clearing cached minute key before scheduled tick runs
         lua.execute('_G.__active_desk_os.last_clock_min = "0000-00-00 00:00"')
         return "TICK"
 
-    def enable_pdf_mode(h: VirtualPW3Hardware, hb: dict) -> None:
+    def enable_pdf_mode(h: VirtualPW3Hardware, hb: dict) -> str:
         h.serve_pc_pdf = True  # type: ignore[attr-defined]
-        return None
+        return "TICK"
 
     hw.tap_queue = [
         advance_clock_minute,
         _tap_button("rotate", "01_clock_portrait"),
+        fire_tick,
         _tap_button("mode_spotify", "02_clock_landscape"),
+        fire_tick,
         _tap_button("b_plus", "04_spotify_lyrics_landscape"),
         _tap_button("mode_lamp", "05_after_brightness_plus"),
         _tap_button("mode_clock", "06_lamp_white"),  # exits Lamp and restores brightness to 2!
         _tap_button("mode_leaderboard"),
+        fire_tick,
         _tap_button("invert", "07_leaderboard_landscape"),
+        _tap_button("mode_pdf"),
         enable_pdf_mode,
-        _tap_button("mode_pdf", "08_night_inverted"),
-        _tap_button("invert"),  # restore Day mode
+        _tap_button("invert", "08_night_inverted"),  # restore Day mode
         _tap_button("pdf_next"),
         _tap_button("sync"),
         _tap_button("exit", "09_final_before_exit"),

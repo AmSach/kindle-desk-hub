@@ -162,39 +162,65 @@ local function read_battery_pct()
     return v ~= "" and v or "--"
 end
 
+local CACHED_WIFI_IP = ""
+local CACHED_WIFI_TS = 0
+local CACHED_GW_IP = ""
+local CACHED_GW_TS = 0
+local PC_FAIL_STREAK = 0
+local PC_COOLDOWN_UNTIL = 0
+local HTTPS_COOLDOWN_UNTIL = 0
+
 local function read_wifi_ip()
+    local now_s = os.time()
+    if (now_s - CACHED_WIFI_TS) < 20 and CACHED_WIFI_IP ~= "" then
+        return CACHED_WIFI_IP
+    end
+    CACHED_WIFI_TS = now_s
     local h = io.popen("ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \\([0-9.]*\\).*/\\1/p' | head -n 1")
-    if not h then return "" end
+    if not h then return CACHED_WIFI_IP end
     local v = (h:read("*l") or ""):gsub("%s+", "")
     h:close()
+    CACHED_WIFI_IP = v
     return v
 end
 
 local function read_default_gateway()
+    local now_s = os.time()
+    if (now_s - CACHED_GW_TS) < 20 and CACHED_GW_IP ~= "" then
+        return CACHED_GW_IP
+    end
+    CACHED_GW_TS = now_s
     local h = io.popen("ip route 2>/dev/null | sed -n 's/^default via \\([0-9.]*\\).*/\\1/p' | head -n 1")
-    if not h then return "" end
+    if not h then return CACHED_GW_IP end
     local v = (h:read("*l") or ""):gsub("%s+", "")
     h:close()
+    CACHED_GW_IP = v
     return v
 end
 
 -- =========================================================================
--- NETWORK HELPERS (FAST TCP PROBE + AUTO-DISCOVER + SPOTIFY / LRCLIB)
+-- NETWORK HELPERS (NON-BLOCKING COOLDOWN TCP PROBE + HTTPS GUARD)
 -- =========================================================================
 
 local function try_tcp_connect(host, port, timeout_sec)
     if not host or host == "" then return false end
     local tcp = socket.tcp()
     if not tcp then return false end
-    tcp:settimeout(timeout_sec or 0.25)
+    tcp:settimeout(timeout_sec or 0.12)
     local ok = tcp:connect(host, port)
     pcall(function() tcp:close() end)
     return ok == 1
 end
 
-local function fast_tcp_ping(timeout_sec)
-    local t = timeout_sec or 0.25
+local function fast_tcp_ping(timeout_sec, force_probe)
+    local now_s = os.time()
+    if not force_probe and PC_COOLDOWN_UNTIL > now_s then
+        return false
+    end
+    local t = timeout_sec or 0.12
     if try_tcp_connect(SERVER_HOST, SERVER_PORT, t) then
+        PC_FAIL_STREAK = 0
+        PC_COOLDOWN_UNTIL = 0
         return true
     end
     local gw = read_default_gateway()
@@ -202,8 +228,14 @@ local function fast_tcp_ping(timeout_sec)
         if cand ~= "" and cand ~= SERVER_HOST and try_tcp_connect(cand, SERVER_PORT, t) then
             SERVER_HOST = cand
             SERVER_URL = string.format("http://%s:%d", SERVER_HOST, SERVER_PORT)
+            PC_FAIL_STREAK = 0
+            PC_COOLDOWN_UNTIL = 0
             return true
         end
+    end
+    PC_FAIL_STREAK = PC_FAIL_STREAK + 1
+    if PC_FAIL_STREAK >= 2 then
+        PC_COOLDOWN_UNTIL = now_s + 10
     end
     return false
 end
@@ -410,7 +442,7 @@ end
 -- APP DATA STATE & CONTROLLER
 -- =========================================================================
 
-function DeskOS:schedule_next_tick()
+function DeskOS:schedule_next_tick(delay_override_sec)
     if not self.running or not self.widget then return end
     if self._tick_cb then
         UIManager:unschedule(self._tick_cb)
@@ -426,7 +458,7 @@ function DeskOS:schedule_next_tick()
             end
         end
     end
-    UIManager:scheduleIn(self:compute_refresh_interval(), self._tick_cb)
+    UIManager:scheduleIn(delay_override_sec or self:compute_refresh_interval(), self._tick_cb)
 end
 
 function DeskOS:request_exit(launch_books)
@@ -452,6 +484,28 @@ function DeskOS:request_exit(launch_books)
     end
 end
 
+function DeskOS:build_touch_zones()
+    local desk_ref = self
+    local on_press = function(ges)
+        if ges and ges.pos and desk_ref.widget then
+            local changed, full = desk_ref:handle_tap(ges.pos.x, ges.pos.y)
+            if not desk_ref.running then return true end
+            if changed then
+                UIManager:setDirty(desk_ref.widget, full and "full" or "ui")
+                -- Defer any slow network polling 60ms AFTER screen paint so touches feel instant!
+                local quick = desk_ref.pending_mode_sync and 0.06 or nil
+                desk_ref:schedule_next_tick(quick)
+            end
+        end
+        return true
+    end
+    return {
+        { id = "desk_os_tap", ges = "tap", rate = 5, screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 }, handler = on_press },
+        { id = "desk_os_dtap", ges = "double_tap", rate = 5, screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 }, handler = on_press },
+        { id = "desk_os_hold", ges = "hold", rate = 3, screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 }, handler = on_press },
+    }
+end
+
 function DeskOS:run(initial_mode)
     self.state = load_state()
     if initial_mode and initial_mode ~= "" then
@@ -469,16 +523,17 @@ function DeskOS:run(initial_mode)
     -- Respect existing system brightness cleanly! Never hijack on boot.
     self.user_brightness = get_system_brightness()
     self.pre_lamp_brightness = self.user_brightness
-    self.pc_online = fast_tcp_ping(0.3)
+    self.pc_online = false
     self.spotify_track = nil
     self.spotify_cues = {}
     self.spotify_track_id = ""
     self.leaderboard_items = nil
     self.pc_frame_hash = ""
     self.status_banner = ""
-    self.last_clock_min = ""
+    self.last_clock_min = os.date("%Y-%m-%d %H:%M")
     self.last_clock_net = nil
     self.clock_flips = 0
+    self.pending_mode_sync = true
     self.running = true
     self.launch_koreader = false
     self.hitboxes = {}
@@ -486,10 +541,6 @@ function DeskOS:run(initial_mode)
     if self.state.mode == "lamp" then
         self.pre_lamp_brightness = self.user_brightness
         self.user_brightness = set_system_brightness(24)
-    end
-
-    if self.state.mode == "spotify" or self.state.mode == "leaderboard" or self.state.mode == "png" or self.state.mode == "pdf" then
-        self:background_tick()
     end
 
     local desk_ref = self
@@ -503,35 +554,7 @@ function DeskOS:run(initial_mode)
         local W = Device.screen.getWidth and Device.screen:getWidth() or Device.screen.bb:getWidth()
         local H = Device.screen.getHeight and Device.screen:getHeight() or Device.screen.bb:getHeight()
         self.dimen = Geom:new{ x = 0, y = 0, w = W, h = H }
-        self:registerTouchZones({
-            {
-                id = "desk_os_tap",
-                ges = "tap",
-                screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
-                handler = function(ges)
-                    if ges and ges.pos then
-                        local changed, full = desk_ref:handle_tap(ges.pos.x, ges.pos.y)
-                        if not desk_ref.running then return true end
-                        if changed then
-                            UIManager:setDirty(self, full and "full" or "ui")
-                            desk_ref:schedule_next_tick()
-                        end
-                    end
-                    return true
-                end,
-            },
-            {
-                id = "desk_os_swipe",
-                ges = "swipe",
-                screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
-                handler = function(ges)
-                    if ges and ges.direction == "south" then
-                        desk_ref:request_exit(false)
-                    end
-                    return true
-                end,
-            },
-        })
+        self:registerTouchZones(desk_ref:build_touch_zones())
     end
 
     function DeskWidget:getSize()
@@ -552,7 +575,8 @@ function DeskOS:run(initial_mode)
 
     self.widget = DeskWidget:new{}
     UIManager:show(self.widget, "full")
-    self:schedule_next_tick()
+    -- Paint initial clock/mode screen immediately, probe network 60ms later!
+    self:schedule_next_tick(0.06)
     UIManager:run()
 
     if self.running then
@@ -565,9 +589,14 @@ function DeskOS:compute_refresh_interval()
     local m = self.state.mode
     if m == "clock" then return 4 end
     if m == "lamp" then return 30 end
-    if m == "spotify" then return 1.2 end
-    if m == "png" or m == "pdf" then return 2.5 end
-    return 15
+    if m == "spotify" then
+        if self.pc_online or self.spotify_track then return 1.5 end
+        return 8
+    end
+    if m == "png" or m == "pdf" then
+        return self.pc_online and 2.5 or 8
+    end
+    return 18
 end
 
 function DeskOS:switch_mode(next_mode)
@@ -583,11 +612,8 @@ function DeskOS:switch_mode(next_mode)
     self.pc_frame_hash = ""
     self.status_banner = ""
     self.last_clock_min = ""
-    self.pc_online = fast_tcp_ping(0.25)
-    if self.pc_online and (next_mode == "spotify" or next_mode == "clock" or next_mode == "leaderboard" or next_mode == "png" or next_mode == "pdf") then
-        http_fetch(SERVER_URL .. "/api/mode", "POST", { ["content-type"] = "application/json" }, '{"mode":"' .. next_mode .. '"}', 0.6)
-    end
-    self:background_tick()
+    self.pending_mode_sync = true
+    -- Paint immediately (<5ms); defer TCP/HTTPS poll to background tick!
     return true, true
 end
 
@@ -605,16 +631,14 @@ function DeskOS:toggle_orientation()
             local W = Device.screen.getWidth and Device.screen:getWidth() or Device.screen.bb:getWidth()
             local H = Device.screen.getHeight and Device.screen:getHeight() or Device.screen.bb:getHeight()
             self.widget.dimen = Geom:new{ x = 0, y = 0, w = W, h = H }
-            if self.widget.updateTouchZonesOnScreenResize then
-                self.widget:updateTouchZonesOnScreenResize(self.widget.dimen)
+            if self.widget.registerTouchZones then
+                self.widget:registerTouchZones(self:build_touch_zones())
             end
         end
     end)
-    if self.pc_online then
-        local orient_str = (nxt == 0) and "portrait" or "landscape_right"
-        http_fetch(SERVER_URL .. "/api/orientation", "POST", { ["content-type"] = "application/json" }, '{"orientation":"' .. orient_str .. '"}', 0.6)
-    end
     self.pc_frame_hash = ""
+    self.pending_orient_sync = (nxt == 0) and "portrait" or "landscape_right"
+    self.pending_mode_sync = true
     return true, true
 end
 
@@ -630,7 +654,10 @@ function DeskOS:toggle_night_mode()
 end
 
 function DeskOS:sync_wifi_update()
-    if not fast_tcp_ping(0.4) then
+    PC_COOLDOWN_UNTIL = 0
+    HTTPS_COOLDOWN_UNTIL = 0
+    PC_FAIL_STREAK = 0
+    if not fast_tcp_ping(0.3, true) then
         self.pc_online = false
         self.status_banner = "PC Studio offline at " .. SERVER_URL
         return true, false
@@ -703,9 +730,27 @@ end
 
 function DeskOS:background_tick()
     local m = self.state.mode
+    local force_probe = self.pending_mode_sync == true
+    self.pending_mode_sync = false
+
+    if self.pending_orient_sync then
+        local orient_val = self.pending_orient_sync
+        self.pending_orient_sync = nil
+        if fast_tcp_ping(0.15, true) then
+            http_fetch(SERVER_URL .. "/api/orientation", "POST", { ["content-type"] = "application/json" }, '{"orientation":"' .. orient_val .. '"}', 0.5)
+        end
+    end
+
+    if force_probe and (m == "spotify" or m == "clock" or m == "leaderboard" or m == "png" or m == "pdf") then
+        if fast_tcp_ping(0.15, true) then
+            self.pc_online = true
+            http_fetch(SERVER_URL .. "/api/mode", "POST", { ["content-type"] = "application/json" }, '{"mode":"' .. m .. '"}', 0.5)
+        end
+    end
+
     if m == "clock" then
         local cur_min = os.date("%Y-%m-%d %H:%M")
-        local net_now = fast_tcp_ping(0.2)
+        local net_now = fast_tcp_ping(0.12, force_probe)
         self.pc_online = net_now
         if cur_min ~= self.last_clock_min or net_now ~= self.last_clock_net then
             self.last_clock_min = cur_min
@@ -717,13 +762,13 @@ function DeskOS:background_tick()
     end
     if m == "lamp" then return false, false end
 
-    self.pc_online = fast_tcp_ping(0.25)
+    self.pc_online = fast_tcp_ping(0.12, force_probe)
     if self.pc_online then
-        local st, meta = http_fetch(SERVER_URL .. "/api/kindle/meta.txt", "GET", nil, nil, 1.0)
+        local st, meta = http_fetch(SERVER_URL .. "/api/kindle/meta.txt", "GET", nil, nil, 0.9)
         if st == 200 and meta then
             local _, fhash, _, full_f = meta:match("^([^|]*)|([^|]*)|([^|]*)|([^\r\n]*)")
             if fhash and fhash ~= "" and fhash ~= self.pc_frame_hash then
-                local ic, ibytes = http_fetch(SERVER_URL .. "/api/kindle/preview.png", "GET", nil, nil, 2.5)
+                local ic, ibytes = http_fetch(SERVER_URL .. "/api/kindle/preview.png", "GET", nil, nil, 2.0)
                 if ic == 200 and ibytes and #ibytes > 100 then
                     write_file(FRAME_CACHE_TMP, ibytes)
                     self.pc_frame_hash = fhash
@@ -731,6 +776,10 @@ function DeskOS:background_tick()
                 end
             end
         end
+    end
+
+    if os.time() < HTTPS_COOLDOWN_UNTIL then
+        return false, false
     end
 
     if m == "spotify" then
@@ -751,8 +800,15 @@ function DeskOS:poll_spotify_standalone()
         "GET",
         { ["Authorization"] = "Bearer " .. tostring(auth.access_token) },
         nil,
-        4
+        2
     )
+    if not st then
+        HTTPS_COOLDOWN_UNTIL = os.time() + 12
+        return false
+    end
+    if st == 204 then
+        return false
+    end
     if st == 200 and body and #body > 10 then
         local ok, payload = pcall(json.decode, body)
         if ok and payload and payload.item then
@@ -774,6 +830,8 @@ function DeskOS:poll_spotify_standalone()
             }
             return true
         end
+    else
+        HTTPS_COOLDOWN_UNTIL = os.time() + 12
     end
     return false
 end
@@ -784,7 +842,7 @@ function DeskOS:poll_leaderboard_standalone()
         "GET",
         { ["User-Agent"] = "KindleDeskOS/1.0", ["Accept"] = "application/vnd.github+json" },
         nil,
-        4
+        2.5
     )
     if st == 200 then
         local ok, data = pcall(json.decode, body)
@@ -792,6 +850,8 @@ function DeskOS:poll_leaderboard_standalone()
             self.leaderboard_items = data.items
             return true
         end
+    else
+        HTTPS_COOLDOWN_UNTIL = os.time() + 12
     end
     return false
 end
