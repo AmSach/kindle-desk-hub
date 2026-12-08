@@ -67,6 +67,7 @@ SERVER_PORT = tonumber(SERVER_PORT) or 8787
 local STATE_PATH = "/mnt/us/desk_hub/desk_os_state.json"
 local SPOTIFY_AUTH_PATH = "/mnt/us/desk_hub/spotify_auth.json"
 local TODO_CACHE_PATH = "/mnt/us/desk_hub/startup_todos.json"
+local QUOTES_BANK_PATH = "/mnt/us/desk_hub/quotes_bank.json"
 local LYRICS_CACHE_DIR = "/var/tmp/desk_lyrics_cache"
 local FRAME_CACHE_TMP = "/var/tmp/desk_os_pc_frame.png"
 
@@ -86,6 +87,27 @@ local CLOCK_QUOTES = {
     { text = "Knowing is not enough, we must apply. Willing is not enough, we must do.", author = "Johann Wolfgang von Goethe" },
     { text = "The best way to predict the future is to invent it.", author = "Alan Kay" },
 }
+
+local ACTIVE_QUOTES = nil
+local function get_quotes_bank()
+    if ACTIVE_QUOTES and #ACTIVE_QUOTES > 0 then
+        return ACTIVE_QUOTES
+    end
+    local f_q = io.open(QUOTES_BANK_PATH, "rb")
+    if f_q then
+        local raw = f_q:read("*a")
+        f_q:close()
+        if raw and #raw > 20 then
+            local ok, parsed = pcall(json.decode, raw)
+            if ok and type(parsed) == "table" and #parsed > 14 then
+                ACTIVE_QUOTES = parsed
+                return ACTIVE_QUOTES
+            end
+        end
+    end
+    ACTIVE_QUOTES = CLOCK_QUOTES
+    return ACTIVE_QUOTES
+end
 
 local STARTUP_TODOS_DEFAULT = {
     { rank = 1, name = "Clean Sandbox untracked files & tag v2.10.2", score = "P0 | Git", delta = "OPEN", subtitle = "Inspect Handwritten_Foundations.* & catboost_info/ in Startup smth smth", done = false },
@@ -187,16 +209,27 @@ local function set_system_brightness(level)
     return clamped
 end
 
+local CACHED_BAT_PCT = "--"
+local CACHED_BAT_TS = 0
 local function read_battery_pct()
+    local now_s = os.time()
+    if (now_s - CACHED_BAT_TS) < 45 and CACHED_BAT_PCT ~= "--" then
+        return CACHED_BAT_PCT
+    end
+    CACHED_BAT_TS = now_s
     if Device.powerd and Device.powerd.getCapacity then
         local ok, val = pcall(function() return Device.powerd:getCapacity() end)
-        if ok and val then return tostring(val) .. "%" end
+        if ok and val then
+            CACHED_BAT_PCT = tostring(val) .. "%"
+            return CACHED_BAT_PCT
+        end
     end
     local h = io.popen("gasgauge-info -s 2>/dev/null")
-    if not h then return "--" end
+    if not h then return CACHED_BAT_PCT end
     local v = (h:read("*l") or ""):gsub("%s+", "")
     h:close()
-    return v ~= "" and v or "--"
+    if v ~= "" then CACHED_BAT_PCT = v end
+    return CACHED_BAT_PCT
 end
 
 local CACHED_WIFI_IP = ""
@@ -215,6 +248,16 @@ local function read_wifi_ip(max_age_sec)
         return CACHED_WIFI_IP
     end
     CACHED_WIFI_TS = now_s
+    -- Instant 0ms sysfs carrier check before spawning any subprocess
+    local op = io.open("/sys/class/net/wlan0/operstate", "rb")
+    if op then
+        local st = (op:read("*l") or ""):gsub("%s+", "")
+        op:close()
+        if st == "down" then
+            CACHED_WIFI_IP = ""
+            return ""
+        end
+    end
     local h = io.popen("ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \\([0-9.]*\\).*/\\1/p' | head -n 1")
     if not h then return CACHED_WIFI_IP end
     local v = (h:read("*l") or ""):gsub("%s+", "")
@@ -783,7 +826,9 @@ function DeskOS:compute_refresh_interval()
     if m == "clock" then return 4 end
     if m == "lamp" then return 30 end
     if m == "spotify" then
-        if self.pc_online or self.spotify_track then return 1.5 end
+        -- Tick locally every 1.2s when track loaded (zero network!) so controls never freeze; poll remote every ~5s
+        if self.spotify_track and self.spotify_track.is_playing then return 1.2 end
+        if self.pc_online or self.spotify_track then return 4 end
         return 8
     end
     if m == "png" or m == "pdf" then
@@ -863,7 +908,12 @@ function DeskOS:sync_wifi_update()
         if auth_st == 200 and auth_json and #auth_json > 10 then
             write_file(SPOTIFY_AUTH_PATH, auth_json)
         end
-        self.status_banner = "Synced Desk OS + Auth over Wi-Fi!"
+        local qb_st, qb_json = http_fetch(SERVER_URL .. "/api/kindle/client/quotes_bank.json", "GET", nil, nil, 4)
+        if qb_st == 200 and qb_json and #qb_json > 500 then
+            write_file(QUOTES_BANK_PATH, qb_json)
+            ACTIVE_QUOTES = nil
+        end
+        self.status_banner = "Synced Desk OS + Auth + Quotes over Wi-Fi!"
     else
         self.status_banner = "Wi-Fi Sync OK (no changes)."
     end
@@ -872,7 +922,7 @@ end
 
 function DeskOS:scroll_board(delta)
     local items = (self.leaderboard_items and #self.leaderboard_items > 0) and self.leaderboard_items or STARTUP_TODOS_DEFAULT
-    local visible_cap = ((tonumber(self.state.rotation) or 0) == 1) and 5 or 7
+    local visible_cap = ((tonumber(self.state.rotation) or 0) == 1) and 8 or 10
     local max_off = math.max(0, #items - visible_cap)
     local next_off = math.max(0, math.min(max_off, (self.board_scroll_offset or 0) + (delta or 0)))
     self.board_scroll_offset = next_off
@@ -995,7 +1045,7 @@ function DeskOS:background_tick()
 
     if m == "clock" then
         local cur_min = os.date("%Y-%m-%d %H:%M")
-        local cur_slot = math.floor(now_s / 720)
+        local cur_slot = math.floor(now_s / 60)
         if force_probe or (now_s - (self.last_clock_net_probe_ts or 0)) >= 45 then
             self.last_clock_net_probe_ts = now_s
             self.pc_online = fast_tcp_ping(0.08, force_probe)
@@ -1013,7 +1063,7 @@ function DeskOS:background_tick()
 
     self.pc_online = fast_tcp_ping(0.09, force_probe)
     if self.pc_online then
-        -- Silently sync latest spotify_auth.json once if Kindle local file is missing sp_dc
+        -- Silently sync latest spotify_auth.json and quotes_bank.json once if missing on Kindle
         if not self._checked_remote_auth then
             self._checked_remote_auth = true
             local cur_auth = load_spotify_auth()
@@ -1021,6 +1071,13 @@ function DeskOS:background_tick()
                 local auth_st, auth_json = http_fetch(SERVER_URL .. "/api/spotify/kindle-auth", "GET", nil, nil, 1.2)
                 if auth_st == 200 and auth_json and #auth_json > 10 then
                     write_file(SPOTIFY_AUTH_PATH, auth_json)
+                end
+            end
+            if not read_file(QUOTES_BANK_PATH) then
+                local qb_st, qb_json = http_fetch(SERVER_URL .. "/api/kindle/client/quotes_bank.json", "GET", nil, nil, 2.5)
+                if qb_st == 200 and qb_json and #qb_json > 500 then
+                    write_file(QUOTES_BANK_PATH, qb_json)
+                    ACTIVE_QUOTES = nil
                 end
             end
         end
@@ -1043,6 +1100,17 @@ function DeskOS:background_tick()
     end
 
     if m == "spotify" then
+        -- Local playback progress interpolation between 5-second remote polls so touch NEVER blocks behind HTTPS!
+        local poll_gap = now_s - (self.last_spotify_net_poll_ts or 0)
+        if not force_probe and self.spotify_track and self.spotify_track.is_playing and poll_gap < 5 then
+            local elapsed_s = math.max(0, now_s - (self.spotify_synced_epoch or now_s))
+            self.spotify_track.progress_ms = math.min(
+                self.spotify_track.duration_ms,
+                (self.spotify_synced_pos_ms or 0) + (elapsed_s * 1000)
+            )
+            return true, false
+        end
+        self.last_spotify_net_poll_ts = now_s
         return self:poll_spotify_standalone(), false
     elseif m == "leaderboard" then
         return self:poll_leaderboard_standalone(), false
@@ -1185,32 +1253,76 @@ function DeskOS:resolve_sp_dc_track_meta(tid)
     if self._track_meta_cache[tid] then
         return self._track_meta_cache[tid]
     end
-    local meta = { title = "Spotify Connect", artist = "Spotify", album = "" }
-    local st, body = http_fetch("https://open.spotify.com/track/" .. url_encode(tid), "GET", { ["User-Agent"] = WEB_PLAYER_UA }, nil, 2.5)
-    if st == 200 and body then
-        local raw_t = body:match('<meta[^>]+property="og:title"[^>]+content="([^"]+)"')
-            or body:match('<meta[^>]+content="([^"]+)"[^>]+property="og:title"')
-        local raw_d = body:match('<meta[^>]+property="og:description"[^>]+content="([^"]+)"')
-            or body:match('<meta[^>]+content="([^"]+)"[^>]+property="og:description"')
-        if raw_t and raw_t ~= "" then meta.title = html_unescape(raw_t) end
-        if raw_d and raw_d ~= "" then
-            local parts = {}
-            local full_d = html_unescape(raw_d)
-            local search_pos = 1
-            while true do
-                local s_idx, e_idx = full_d:find(" · ", search_pos, true)
-                local chunk = s_idx and full_d:sub(search_pos, s_idx - 1) or full_d:sub(search_pos)
-                local cleaned = chunk:gsub("^%s+", ""):gsub("%s+$", "")
-                if cleaned ~= "" then table.insert(parts, cleaned) end
-                if not s_idx then break end
-                search_pos = e_idx + 1
-            end
-            if parts[1] then meta.artist = parts[1] end
-            if parts[2] and parts[2]:lower() ~= "song" and parts[2]:lower() ~= "single" then
-                meta.album = parts[2]
+    local meta = { title = "Spotify Track", artist = "Spotify", album = "" }
+    local resolved = false
+
+    -- Step 1: Primary lightweight /embed/track/ JSON (__NEXT_DATA__) which contains title & artists cleanly.
+    local st_emb, body_emb = http_fetch("https://open.spotify.com/embed/track/" .. url_encode(tid), "GET", { ["User-Agent"] = WEB_PLAYER_UA }, nil, 2.2)
+    if st_emb == 200 and body_emb then
+        local json_raw = body_emb:match('<script[^>]+id="__NEXT_DATA__"[^>]*>(.-)</script>')
+        if json_raw and #json_raw > 10 then
+            local ok_e, parsed_e = pcall(json.decode, json_raw)
+            local ent = ok_e and parsed_e and parsed_e.props and parsed_e.props.pageProps
+                and parsed_e.props.pageProps.state and parsed_e.props.pageProps.state.data
+                and parsed_e.props.pageProps.state.data.entity
+            if ent and (ent.name or ent.title) then
+                meta.title = tostring(ent.name or ent.title)
+                if type(ent.artists) == "table" and #ent.artists > 0 then
+                    local names = {}
+                    for _, a in ipairs(ent.artists) do
+                        if type(a) == "table" and a.name then table.insert(names, tostring(a.name)) end
+                    end
+                    if #names > 0 then meta.artist = table.concat(names, ", ") end
+                end
+                resolved = true
             end
         end
     end
+
+    -- Step 2: Open Graph fallback (/track/<tid>) for legacy / test fixtures.
+    if not resolved then
+        local st, body = http_fetch("https://open.spotify.com/track/" .. url_encode(tid), "GET", { ["User-Agent"] = WEB_PLAYER_UA }, nil, 2.2)
+        if st == 200 and body then
+            local raw_t = body:match('<meta[^>]+property="og:title"[^>]+content="([^"]+)"')
+                or body:match('<meta[^>]+content="([^"]+)"[^>]+property="og:title"')
+            local raw_d = body:match('<meta[^>]+property="og:description"[^>]+content="([^"]+)"')
+                or body:match('<meta[^>]+content="([^"]+)"[^>]+property="og:description"')
+            if raw_t and raw_t ~= "" then
+                meta.title = html_unescape(raw_t)
+                resolved = true
+            end
+            if raw_d and raw_d ~= "" then
+                local parts = {}
+                local full_d = html_unescape(raw_d)
+                local search_pos = 1
+                while true do
+                    local s_idx, e_idx = full_d:find(" · ", search_pos, true)
+                    local chunk = s_idx and full_d:sub(search_pos, s_idx - 1) or full_d:sub(search_pos)
+                    local cleaned = chunk:gsub("^%s+", ""):gsub("%s+$", "")
+                    if cleaned ~= "" then table.insert(parts, cleaned) end
+                    if not s_idx then break end
+                    search_pos = e_idx + 1
+                end
+                if parts[1] then meta.artist = parts[1] end
+                if parts[2] and parts[2]:lower() ~= "song" and parts[2]:lower() ~= "single" then
+                    meta.album = parts[2]
+                end
+            end
+        end
+    end
+
+    -- Step 3: Lightweight oEmbed JSON fallback if HTML endpoints omitted title.
+    if not resolved then
+        local st_o, body_o = http_fetch("https://open.spotify.com/oembed?url=" .. url_encode("https://open.spotify.com/track/" .. tid), "GET", { ["User-Agent"] = WEB_PLAYER_UA }, nil, 2.0)
+        if st_o == 200 and body_o then
+            local ok_o, obj_o = pcall(json.decode, body_o)
+            if ok_o and obj_o and obj_o.title and obj_o.title ~= "" then
+                meta.title = tostring(obj_o.title)
+                resolved = true
+            end
+        end
+    end
+
     self._track_meta_cache[tid] = meta
     return meta
 end
@@ -1277,6 +1389,8 @@ function DeskOS:poll_spotify_sp_dc(sp_dc_cookie)
         self.spotify_cues = cues
         self.spotify_track_id = tid
     end
+    self.spotify_synced_epoch = os.time()
+    self.spotify_synced_pos_ms = prog_ms
     self.spotify_track = {
         title = meta.title,
         artist = meta.artist,
@@ -1326,6 +1440,8 @@ function DeskOS:poll_spotify_standalone()
                 self.spotify_cues = fetch_lrclib_cues(title, artist, album, duration_ms)
                 self.spotify_track_id = tid
             end
+            self.spotify_synced_epoch = os.time()
+            self.spotify_synced_pos_ms = progress_ms
             self.spotify_track = {
                 title = title, artist = artist, album = album,
                 progress_ms = progress_ms, duration_ms = duration_ms,
@@ -1515,9 +1631,10 @@ function DeskOS:render_workspace(bb, W, top_y, work_h, is_land)
         local f_author = get_font("mono", is_land and 15 or 14)
         local f_meta = get_font("mono", is_land and 16 or 15)
 
-        local quote_idx = (math.floor(os.time() / 720) % #CLOCK_QUOTES) + 1
-        local quote_item = CLOCK_QUOTES[quote_idx]
-        local quote_lines = wrap_lines('"' .. quote_item.text .. '"', f_quote, W - 110, 3)
+        local quotes = get_quotes_bank()
+        local quote_idx = (math.floor(os.time() / 60) % #quotes) + 1
+        local quote_item = quotes[quote_idx]
+        local quote_lines = wrap_lines('"' .. tostring(quote_item.text or "") .. '"', f_quote, W - 110, 3)
 
         local date_str = os.date("%A, %B %d, %Y") .. "  (" .. ampm .. ")"
         local _, yt_d, yb_d = measure_text(f_sub, date_str)
@@ -1537,7 +1654,7 @@ function DeskOS:render_workspace(bb, W, top_y, work_h, is_land)
             draw_centered_text(bb, W / 2, qy, f_quote, qline, BLACK, W - 80)
             qy = qy + 46
         end
-        draw_centered_text(bb, W / 2, qy + 6, f_author, "-- " .. quote_item.author:upper() .. " --", GRAY_DARK, W - 80)
+        draw_centered_text(bb, W / 2, qy + 6, f_author, "-- " .. tostring(quote_item.author or "Unknown"):upper() .. " --", GRAY_DARK, W - 80)
 
         local ip = read_wifi_ip(15)
         local net_txt = (ip ~= "" and ("Wi-Fi " .. ip) or "Offline Standalone") .. (self.pc_online and "  |  PC Connected" or "")
@@ -1578,20 +1695,21 @@ function DeskOS:render_spotify_standalone(bb, W, top_y, work_h, is_land)
 
     local tr = self.spotify_track
     local cues = self.spotify_cues or {}
-    local f_title = get_font("serif_bold", is_land and 27 or 29)
-    local f_sub = get_font("serif_italic", is_land and 18 or 19)
-    local f_lyric = get_font("serif", is_land and 21 or 23)
-    local f_active = get_font("serif_bold", is_land and 24 or 26)
+    local f_title = get_font("serif_bold", is_land and 28 or 30)
+    local f_sub = get_font("serif_italic", is_land and 19 or 20)
+    local f_lyric = get_font("serif", is_land and 26 or 28)
+    local f_past = get_font("serif_italic", is_land and 24 or 26)
+    local f_active = get_font("serif_bold", is_land and 30 or 32)
 
-    local card_h = 148
-    bb:paintRoundedRect(24, top_y, W - 48, card_h, GRAY_CARD, 14)
-    bb:paintBorder(24, top_y, W - 48, card_h, 2, BLACK, 14)
-    draw_centered_text(bb, W / 2, top_y + 22, f_title, tr.title, BLACK, W - 96)
-    draw_centered_text(bb, W / 2, top_y + 86, f_sub, tr.artist .. (tr.album ~= "" and ("  |  " .. tr.album) or ""), GRAY_DARK, W - 96)
+    local card_h = is_land and 126 or 136
+    bb:paintRoundedRect(18, top_y, W - 36, card_h, GRAY_LIGHT, 12)
+    bb:paintBorder(18, top_y, W - 36, card_h, 2, BLACK, 12)
+    draw_centered_text(bb, W / 2, top_y + 16, f_title, tr.title, BLACK, W - 64)
+    draw_centered_text(bb, W / 2, top_y + 72, f_sub, tr.artist .. (tr.album ~= "" and ("  |  " .. tr.album) or ""), GRAY_DARK, W - 64)
 
-    -- Centered Stanza Box
-    local stage_y = top_y + card_h + 16
-    local stage_h = work_h - card_h - 24
+    -- Edge-to-edge centered Stanza Box with tight natural line rhythm & text-hugging highlight
+    local stage_y = top_y + card_h + 12
+    local stage_h = work_h - card_h - 18
     local active_idx = 1
     for i, c in ipairs(cues) do
         if c.start_ms <= (tr.progress_ms + 250) then active_idx = i else break end
@@ -1600,78 +1718,131 @@ function DeskOS:render_spotify_standalone(bb, W, top_y, work_h, is_land)
     local page_sz = is_land and 5 or 6
     local page_start = (math.floor((active_idx - 1) / page_sz) * page_sz) + 1
     local page_end = math.min(#cues, page_start + page_sz - 1)
-    local count = (page_end - page_start) + 1
-    local row_pitch = is_land and 104 or 136
-    local start_y = stage_y + math.max(12, math.floor((stage_h - (count * row_pitch)) / 2))
 
+    local line_step = is_land and 52 or 58
+    local active_step = is_land and 58 or 64
+    local item_gap = is_land and 8 or 10
+    local max_text_w = W - 44
+
+    local measured = {}
+    local total_h = 0
     for idx = page_start, page_end do
         local cue = cues[idx]
         local is_act = (idx == active_idx)
-        local wrapped = wrap_lines(cue.text, is_act and f_active or f_lyric, W - 120, 2)
-        if is_act then
-            local box_h = math.max(72, (#wrapped * 52) + 22)
-            bb:paintRoundedRect(36, start_y - 11, W - 72, box_h, BLACK, 14)
-            for li, ln in ipairs(wrapped) do
-                draw_centered_text(bb, W / 2, start_y + ((li - 1) * 52), f_active, ln, WHITE, W - 104)
+        local face = is_act and f_active or ((idx < active_idx) and f_past or f_lyric)
+        local wrapped = wrap_lines(cue.text, face, max_text_w - 24, 2)
+        local step = is_act and active_step or line_step
+        local max_w = 0
+        for _, ln in ipairs(wrapped) do
+            local lw = measure_text(face, ln)
+            if lw > max_w then max_w = lw end
+        end
+        local item_h = (#wrapped * step) + (is_act and 18 or 2)
+        table.insert(measured, {
+            idx = idx,
+            is_act = is_act,
+            face = face,
+            wrapped = wrapped,
+            step = step,
+            max_w = max_w,
+            item_h = item_h,
+        })
+        total_h = total_h + item_h + item_gap
+    end
+    if #measured > 0 then total_h = total_h - item_gap end
+
+    local start_y = stage_y + math.max(8, math.floor((stage_h - total_h) / 2))
+    for _, item in ipairs(measured) do
+        if start_y + item.item_h > stage_y + stage_h then break end
+        if item.is_act then
+            -- Highlight ONLY the lyric text width + generous breathing margin each side (never full-width black bar)
+            local pill_w = math.min(W - 30, item.max_w + 48)
+            local pill_x = math.floor((W - pill_w) / 2)
+            bb:paintRoundedRect(pill_x, start_y - 4, pill_w, item.item_h + 6, GRAY_CARD, 12)
+            bb:paintBorder(pill_x, start_y - 4, pill_w, item.item_h + 6, 2, GRAY_MID, 12)
+            for li, ln in ipairs(item.wrapped) do
+                draw_centered_text(bb, W / 2, start_y + 5 + ((li - 1) * item.step), item.face, ln, BLACK, pill_w - 24)
             end
         else
-            local col = (idx < active_idx) and GRAY_MID or GRAY_DARK
-            for li, ln in ipairs(wrapped) do
-                draw_centered_text(bb, W / 2, start_y + ((li - 1) * 48), f_lyric, ln, col, W - 104)
+            local col = (item.idx < active_idx) and GRAY_MID or GRAY_DARK
+            for li, ln in ipairs(item.wrapped) do
+                draw_centered_text(bb, W / 2, start_y + ((li - 1) * item.step), item.face, ln, col, max_text_w)
             end
         end
-        start_y = start_y + row_pitch
+        start_y = start_y + item.item_h + item_gap
     end
 end
 
 function DeskOS:render_leaderboard_standalone(bb, W, top_y, work_h, is_land)
     local items = (self.leaderboard_items and #self.leaderboard_items > 0) and self.leaderboard_items or STARTUP_TODOS_DEFAULT
     local total = #items
-    local visible_cap = is_land and 5 or 7
+    local visible_cap = is_land and 8 or 10
     local max_off = math.max(0, total - visible_cap)
     local safe_off = math.max(0, math.min(max_off, tonumber(self.board_scroll_offset) or 0))
     self.board_scroll_offset = safe_off
 
     local title_txt = self.leaderboard_title or "BAIS Startup To-Do"
-    draw_left_text(bb, 24, top_y + 4, get_font("serif_bold", is_land and 26 or 28), title_txt, BLACK, W - 260)
+    draw_left_text(bb, 26, top_y + 2, get_font("serif_bold", is_land and 21 or 23), title_txt, BLACK, W - 260)
     local start_num = total > 0 and (safe_off + 1) or 0
     local end_num = math.min(total, safe_off + visible_cap)
-    draw_left_text(bb, W - 230, top_y + 12, get_font("mono", 14), string.format("%d-%d OF %d", start_num, end_num, total), GRAY_DARK, 210)
+    draw_left_text(bb, W - 220, top_y + 8, get_font("mono", 13), string.format("%d-%d OF %d", start_num, end_num, total), GRAY_DARK, 195)
+    bb:paintRect(26, top_y + 46, W - 52, 2, BLACK)
 
-    local f_name = get_font("serif_bold", is_land and 19 or 21)
-    local f_desc = get_font("serif_italic", is_land and 14 or 15)
-    local f_tag = get_font("mono", 13)
-    local footer_h = 72
+    local f_rank = get_font("mono", is_land and 12 or 13)
+    local f_name = get_font("sans_bold", is_land and 15 or 16)
+    local f_desc = get_font("serif", is_land and 12 or 13)
+    local f_tag = get_font("mono", is_land and 12 or 13)
+    local footer_h = 68
     local list_bottom = top_y + work_h - footer_h - 6
-    local ry = top_y + 66
-    local rh = is_land and 112 or 126
+    local ry = top_y + 54
+    local rh = is_land and 76 or 84
 
     for idx = safe_off + 1, math.min(total, safe_off + visible_cap) do
         if ry + rh > list_bottom then break end
         local task = items[idx]
         local is_done = (task.done == true) or (tostring(task.delta or ""):upper() == "DONE")
         local is_top = (idx == 1) and (not is_done)
-        local bg = is_top and BLACK or GRAY_LIGHT
-        local fg = is_top and WHITE or (is_done and GRAY_MID or BLACK)
-        local sub_col = is_top and GRAY_CARD or (is_done and GRAY_MID or GRAY_DARK)
+        local fg = is_done and GRAY_MID or BLACK
+        local sub_col = is_done and GRAY_MID or GRAY_DARK
 
-        bb:paintRoundedRect(24, ry, W - 48, rh - 10, bg, 12)
-        if not is_top then bb:paintBorder(24, ry, W - 48, rh - 10, 2, BLACK, 12) end
-
-        local prefix = is_done and "[x]" or string.format("#%d", tonumber(task.rank) or idx)
-        draw_left_text(bb, 42, ry + 14, f_name, prefix .. "  " .. tostring(task.name or ""), fg, W - 265)
-        draw_left_text(bb, W - 212, ry + 18, f_tag, tostring(task.score or "P1"), fg, 178)
-        if tostring(task.subtitle or "") ~= "" then
-            draw_left_text(bb, 42, ry + 60, f_desc, tostring(task.subtitle or ""), sub_col, W - 100)
+        if is_top then
+            bb:paintRect(26, ry, W - 52, rh - 2, GRAY_LIGHT)
+            bb:paintRect(26, ry + 6, 4, rh - 14, BLACK)
         end
+
+        -- Clean geometric checkbox
+        local cbx, cby, cbs = 38, ry + 14, 18
+        if is_done then
+            bb:paintRoundedRect(cbx, cby, cbs, cbs, GRAY_MID, 4)
+        else
+            bb:paintBorder(cbx, cby, cbs, cbs, 2, BLACK, 4)
+        end
+
+        local rank_lbl = string.format("%02d", tonumber(task.rank) or idx)
+        draw_left_text(bb, cbx + cbs + 10, ry + 12, f_rank, rank_lbl, GRAY_DARK, 46)
+
+        local tag_txt = tostring(task.score or "P1")
+        local pill_w = math.min(186, math.max(92, measure_text(f_tag, tag_txt) + 18))
+        local pill_x = W - 28 - pill_w
+        bb:paintRoundedRect(pill_x, ry + 10, pill_w, 28, WHITE, 6)
+        bb:paintBorder(pill_x, ry + 10, pill_w, 28, 1, GRAY_MID, 6)
+        draw_left_text(bb, pill_x + 9, ry + 12, f_tag, tag_txt, fg, pill_w - 16)
+
+        local text_x = cbx + cbs + 48
+        local max_title_w = math.max(180, (pill_x - 16) - text_x)
+        draw_left_text(bb, text_x, ry + 10, f_name, tostring(task.name or ""), fg, max_title_w)
+        if tostring(task.subtitle or "") ~= "" then
+            draw_left_text(bb, text_x, ry + 42, f_desc, tostring(task.subtitle or ""), sub_col, W - 44 - text_x)
+        end
+        bb:paintRect(36, ry + rh - 1, W - 72, 1, GRAY_CARD)
         ry = ry + rh
     end
 
     local font_p = get_font("mono", 14)
     local btn_y = top_y + work_h - footer_h + 6
-    draw_pill_button(self.hitboxes, bb, 24, btn_y, 240, 58, "^ SCROLL UP", safe_off > 0, font_p, "board_up", 12)
+    draw_pill_button(self.hitboxes, bb, 26, btn_y, 240, 56, "^ SCROLL UP", safe_off > 0, font_p, "board_up", 12)
     draw_centered_text(bb, W / 2, btn_y + 18, font_p, "Swipe Up/Down  |  To-Do", GRAY_DARK, W - 540)
-    draw_pill_button(self.hitboxes, bb, W - 264, btn_y, 240, 58, "SCROLL DOWN v", safe_off < max_off, font_p, "board_down", 12)
+    draw_pill_button(self.hitboxes, bb, W - 266, btn_y, 240, 56, "SCROLL DOWN v", safe_off < max_off, font_p, "board_down", 12)
 end
 
 -- Execute directly when launched via CLI (`./luajit desk_os.lua [mode]`)

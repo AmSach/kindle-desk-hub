@@ -844,14 +844,44 @@ class SpotifyLyricsService:
         return str((ct_resp.json().get("granted_token") or {}).get("token") or "")
 
     def _resolve_public_track_meta(self, track_id: str) -> tuple[str, str, str, str]:
-        """Resolve public track title, artist, album, and release year without OAuth scopes."""
+        """Resolve public track title, artist, album, and release year cleanly."""
         if track_id in self._memory_track_info_cache:
             return self._memory_track_info_cache[track_id]
+
+        embed_meta = self._fetch_embed_track_meta(track_id)
+        if embed_meta is not None:
+            self._memory_track_info_cache[track_id] = embed_meta
+            return embed_meta
 
         raw_html = self._fetch_public_track_html(track_id)
         parsed = self._parse_open_graph_track_meta(raw_html) if raw_html else ("Spotify Track", "Spotify", "", "")
         self._memory_track_info_cache[track_id] = parsed
         return parsed
+
+    def _fetch_embed_track_meta(self, track_id: str) -> tuple[str, str, str, str] | None:
+        """Read __NEXT_DATA__ entity metadata from Spotify lightweight /embed/track page."""
+        try:
+            embed_resp = self._run_get(
+                f"https://open.spotify.com/embed/track/{track_id}",
+                headers={"User-Agent": SPOTIFY_WEB_PLAYER_UA},
+            )
+            if embed_resp.status_code != 200:
+                return None
+            match = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', embed_resp.text, re.S)
+            if not match:
+                return None
+            payload = json.loads(match.group(1))
+            entity = (((payload.get("props") or {}).get("pageProps") or {}).get("state") or {}).get("data", {}).get("entity", {})
+            title = str(entity.get("name") or entity.get("title") or "").strip()
+            artists = [str(item.get("name") or "").strip() for item in (entity.get("artists") or []) if isinstance(item, dict)]
+            artist_name = ", ".join(item for item in artists if item) or "Spotify"
+            rel_year = str(((entity.get("releaseDate") or {}).get("isoString") or ""))[:4]
+            meta_line = f"{rel_year}  |  SPOTIFY CONNECT" if rel_year.isdigit() else "SPOTIFY CONNECT"
+            if title:
+                return title, artist_name, "", meta_line
+        except (httpx.HTTPError, ValueError, TypeError):
+            return None
+        return None
 
     def _fetch_public_track_html(self, track_id: str) -> str:
         """Download public Open Graph HTML page for a Spotify track ID safely."""

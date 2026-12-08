@@ -242,18 +242,18 @@ def test_leaderboard_and_placeholder_render_cleanly() -> None:
             assert opened_image.mode == "L"
 
 
-def test_table_clock_quotes_rotate_every_12_minutes_and_todo_scroll_renders() -> None:
-    """Table clock quotes stay stable within 12m window and To-Do view renders scrolled tail rows cleanly."""
+def test_table_clock_quotes_rotate_every_minute_and_todo_scroll_renders() -> None:
+    """Table clock quotes rotate every minute from the massive curated library and To-Do view scrolls cleanly."""
     from datetime import datetime
     from kindle_desk_hub.e_ink_renderer import CLOCK_QUOTES, select_clock_quote
     from kindle_desk_hub.state_store import default_startup_todos
 
-    q_a, a_a = select_clock_quote(datetime(2026, 12, 9, 3, 12))
-    q_b, _ = select_clock_quote(datetime(2026, 12, 9, 3, 23))
-    q_c, _ = select_clock_quote(datetime(2026, 12, 9, 3, 24))
-    assert len(CLOCK_QUOTES) >= 12
-    assert q_a == q_b
-    assert q_a != q_c
+    q_a, _ = select_clock_quote(datetime(2026, 12, 9, 3, 12))
+    q_b, _ = select_clock_quote(datetime(2026, 12, 9, 3, 13))
+    q_c, _ = select_clock_quote(datetime(2026, 12, 9, 3, 14))
+    assert len(CLOCK_QUOTES) >= 1000
+    assert q_a != q_b
+    assert q_b != q_c
 
     clock_rendered = render_table_clock_frame(
         orientation="landscape_right",
@@ -278,7 +278,7 @@ def test_table_clock_quotes_rotate_every_12_minutes_and_todo_scroll_renders() ->
         entries=todos,
         updated_label="03:35",
         orientation="landscape_right",
-        scroll_offset=10,
+        scroll_offset=8,
     )
     assert board_top.preview_png_bytes != board_scrolled.preview_png_bytes
     with Image.open(io.BytesIO(clock_rendered.preview_png_bytes)) as clk_img:

@@ -379,7 +379,7 @@ class HubFrameCoordinator:
     def _render_leaderboard_mode(self, runtime_state: RuntimeState) -> tuple[RenderedFrame, dict[str, object]]:
         """Render scrollable Startup To-Do or leaderboard snapshot."""
         board = self._leaderboard_service.get_snapshot()
-        visible_cap = 5 if runtime_state.display_orientation != "portrait" else 7
+        visible_cap = 8 if runtime_state.display_orientation != "portrait" else 10
         clamped_offset = clamp_board_scroll_offset(
             total_entries=len(board.entries),
             scroll_offset=runtime_state.board_scroll_offset,
@@ -695,10 +695,13 @@ def create_app(
             "desk_hub_touch.lua",
             "desk_hub_standalone.lua",
             "desk_hub_pull.sh",
+            "quotes_bank.json",
         }
         if safe_name not in allowed_scripts:
             raise HTTPException(status_code=404, detail="Client script not found.")
         script_path = resolved_settings.project_root / "kindle_client" / safe_name
+        if safe_name == "quotes_bank.json":
+            script_path = Path(__file__).resolve().parent / "quotes_bank.json"
         if not script_path.is_file():
             raise HTTPException(status_code=404, detail="Client script missing on disk.")
         lf_text = script_path.read_text(encoding="utf-8").replace("\r\n", "\n")
@@ -1027,7 +1030,7 @@ def create_app(
         """Scroll Startup To-Do or leaderboard window across all items cleanly."""
         runtime_state = state_store.snapshot()
         board = resolved_leaderboard.get_snapshot()
-        visible_cap = 5 if runtime_state.display_orientation != "portrait" else 7
+        visible_cap = 8 if runtime_state.display_orientation != "portrait" else 10
         target_offset = body.offset if body.offset is not None else runtime_state.board_scroll_offset + (body.delta or 0)
         clamped = clamp_board_scroll_offset(
             total_entries=len(board.entries),

@@ -77,6 +77,7 @@ if killall -STOP volumd >/dev/null 2>&1; then
 fi
 
 lipc-set-prop com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
+iwconfig wlan0 power off >/dev/null 2>&1 || true
 
 cd "${KOREADER_DIR}" || exit 1
 export LD_LIBRARY_PATH="${KOREADER_DIR}/libs:${LD_LIBRARY_PATH:-}"
