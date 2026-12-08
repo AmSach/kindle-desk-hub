@@ -126,9 +126,9 @@ def render_pdf_page_frame(
 
     # Step 4: Draw unobtrusive footer strip showing document name and page counter.
     draw_context = ImageDraw.Draw(canvas)
-    footer_y = canvas_height - 42
-    draw_context.line([(28, footer_y - 6), (canvas_width - 28, footer_y - 6)], fill=215, width=1)
-    footer_font = load_font(20, "mono")
+    footer_y = canvas_height - 46
+    draw_context.line([(28, footer_y - 8), (canvas_width - 28, footer_y - 8)], fill=215, width=1)
+    footer_font = load_font(26, "mono")
     page_counter = f"Page {clamped_page + 1} / {total_pages}"
     counter_box = draw_context.textbbox((0, 0), page_counter, font=footer_font)
     counter_width = counter_box[2] - counter_box[0]

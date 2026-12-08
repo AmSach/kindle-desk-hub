@@ -24,8 +24,9 @@ body {
   padding: 0;
   background: var(--bg-obsidian);
   color: var(--text-primary);
-  font-family: "Inter Tight", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  line-height: 1.5;
+  font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 16px;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -99,9 +100,9 @@ body {
 
 .badge-mono {
   font-family: "JetBrains Mono", monospace;
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.04em;
-  padding: 3px 8px;
+  padding: 4px 10px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.07);
   border: 1px solid var(--border-subtle);
@@ -124,9 +125,9 @@ body {
   background: transparent;
   color: var(--text-muted);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
-  padding: 7px 14px;
+  padding: 8px 15px;
   border-radius: 999px;
   cursor: pointer;
   transition: all 0.28s var(--spring);
@@ -202,27 +203,42 @@ body {
 }
 
 h1 {
-  margin: 0 0 8px;
-  font-size: clamp(24px, 3vw, 32px);
-  letter-spacing: -0.03em;
-  line-height: 1.15;
+  margin: 0 0 10px;
+  font-family: "Newsreader", Georgia, serif;
+  font-size: clamp(32px, 3.6vw, 42px);
+  font-weight: 500;
+  letter-spacing: -0.025em;
+  line-height: 1.12;
 }
 
 h2 {
-  margin: 0 0 4px;
-  font-size: 19px;
+  margin: 0 0 6px;
+  font-family: "Newsreader", Georgia, serif;
+  font-size: 26px;
+  font-weight: 500;
   letter-spacing: -0.02em;
 }
 
 h3 {
   margin: 2px 0 0;
-  font-size: 17px;
-  letter-spacing: -0.01em;
+  font-family: "Newsreader", Georgia, serif;
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+
+.np-active-lyric {
+  font-family: "Newsreader", Georgia, serif;
+  font-size: 22px;
+  font-weight: 500;
+  color: var(--accent-paper);
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .muted {
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: 15px;
   margin: 0;
 }
 
@@ -290,7 +306,7 @@ h3 {
 }
 
 .chip-label {
-  font-size: 11px;
+  font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-muted);
@@ -298,7 +314,7 @@ h3 {
 
 code {
   font-family: "JetBrains Mono", monospace;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-primary);
   word-break: break-all;
 }
@@ -337,14 +353,6 @@ code {
   gap: 10px;
 }
 
-.np-active-lyric {
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--accent-paper);
-  padding-top: 4px;
-  border-top: 1px solid var(--border-subtle);
-}
-
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -356,8 +364,8 @@ code {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 6px;
-  font-size: 13px;
+  gap: 7px;
+  font-size: 14px;
   color: var(--text-muted);
 }
 
@@ -380,16 +388,16 @@ textarea {
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 11px 13px;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 15px;
   outline: none;
   transition: border-color 0.2s var(--spring);
 }
 
 textarea {
   font-family: "JetBrains Mono", monospace;
-  font-size: 12px;
+  font-size: 13px;
   resize: vertical;
 }
 
@@ -413,9 +421,9 @@ textarea:focus {
   text-decoration: none;
   border-radius: 10px;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
-  padding: 9px 15px;
+  padding: 10px 16px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;

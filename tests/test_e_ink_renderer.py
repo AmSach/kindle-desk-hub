@@ -139,6 +139,69 @@ def test_table_clock_renders_portrait_and_landscape_with_minute_hash() -> None:
     assert clock_a.content_hash != clock_b.content_hash
 
 
+def test_paged_lyrics_blocks_flash_only_on_page_flip() -> None:
+    """Lyrics render in 5-line portrait or 4-line landscape blocks, refreshing cleanly on page flip."""
+    lines = [f"Lyric line number {idx + 1}" for idx in range(10)]
+
+    portrait_line_0 = render_spotify_lyrics_frame(
+        track_title="Paged Song",
+        artist_name="Serif Artist",
+        album_name="",
+        progress_ms=1000,
+        duration_ms=100000,
+        is_playing=True,
+        lyrics_source="LRCLIB",
+        lyric_lines=lines,
+        active_line_index=0,
+        orientation="portrait",
+        current_time_text="2:10 AM",
+    )
+    portrait_line_2 = render_spotify_lyrics_frame(
+        track_title="Paged Song",
+        artist_name="Serif Artist",
+        album_name="",
+        progress_ms=5000,
+        duration_ms=100000,
+        is_playing=True,
+        lyrics_source="LRCLIB",
+        lyric_lines=lines,
+        active_line_index=2,
+        orientation="portrait",
+        current_time_text="2:10 AM",
+    )
+    portrait_line_5 = render_spotify_lyrics_frame(
+        track_title="Paged Song",
+        artist_name="Serif Artist",
+        album_name="",
+        progress_ms=12000,
+        duration_ms=100000,
+        is_playing=True,
+        lyrics_source="LRCLIB",
+        lyric_lines=lines,
+        active_line_index=5,
+        orientation="portrait",
+        current_time_text="2:10 AM",
+    )
+    landscape_line_4 = render_spotify_lyrics_frame(
+        track_title="Paged Song",
+        artist_name="Serif Artist",
+        album_name="",
+        progress_ms=10000,
+        duration_ms=100000,
+        is_playing=True,
+        lyrics_source="LRCLIB",
+        lyric_lines=lines,
+        active_line_index=4,
+        orientation="landscape_right",
+        current_time_text="2:10 AM",
+    )
+
+    assert portrait_line_0.full_refresh_recommended is True
+    assert portrait_line_2.full_refresh_recommended is False
+    assert portrait_line_5.full_refresh_recommended is True
+    assert landscape_line_4.full_refresh_recommended is True
+
+
 def test_hosted_png_conversion_contain_and_cover(tmp_path: Path) -> None:
     """RGBA images convert cleanly onto white e-ink backgrounds in both fit modes."""
     source_path = tmp_path / "sample_rgba.png"

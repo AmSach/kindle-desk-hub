@@ -1,7 +1,8 @@
 """E-Ink canvas renderer tuned for Kindle Paperwhite 3 (1072x1448, 300 PPI).
 
-Supports both portrait (1072x1448) and landscape (1448x1072 rotated cleanly onto
-the 1072x1448 hardware framebuffer) layouts, live clock display, and deterministic hashing.
+Uses classy editorial serif + geometric sans + Cascadia Mono typography,
+supports portrait and landscape rotation, live wall-clock, and 4-to-5 line
+paged lyrics blocks to minimize e-ink flashes and ghosting.
 """
 
 from __future__ import annotations
@@ -19,22 +20,51 @@ DEFAULT_WIDTH = 1072
 DEFAULT_HEIGHT = 1448
 
 OrientationMode = Literal["portrait", "landscape_right", "landscape_left"]
+FontVariant = Literal["regular", "bold", "mono", "serif", "serif_bold", "serif_italic", "clock"]
 
-FONT_CANDIDATES_REGULAR = (
-    Path("C:/Windows/Fonts/segoeui.ttf"),
-    Path("C:/Windows/Fonts/arial.ttf"),
-    Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-)
-FONT_CANDIDATES_BOLD = (
-    Path("C:/Windows/Fonts/segoeuib.ttf"),
-    Path("C:/Windows/Fonts/arialbd.ttf"),
-    Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-)
-FONT_CANDIDATES_MONO = (
-    Path("C:/Windows/Fonts/consola.ttf"),
-    Path("C:/Windows/Fonts/cour.ttf"),
-    Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
-)
+FONT_CANDIDATES: dict[FontVariant, tuple[Path, ...]] = {
+    "regular": (
+        Path("C:/Windows/Fonts/DUBAI-REGULAR.TTF"),
+        Path("C:/Windows/Fonts/HPSimplified_Rg.ttf"),
+        Path("C:/Windows/Fonts/trebuc.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+    ),
+    "bold": (
+        Path("C:/Windows/Fonts/DUBAI-BOLD.TTF"),
+        Path("C:/Windows/Fonts/DUBAI-MEDIUM.TTF"),
+        Path("C:/Windows/Fonts/trebucbd.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+    ),
+    "mono": (
+        Path("C:/Windows/Fonts/CascadiaMono.ttf"),
+        Path("C:/Windows/Fonts/consola.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+    ),
+    "serif": (
+        Path("C:/Windows/Fonts/georgia.ttf"),
+        Path("C:/Windows/Fonts/GARA.TTF"),
+        Path("C:/Windows/Fonts/pala.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
+    ),
+    "serif_bold": (
+        Path("C:/Windows/Fonts/georgiab.ttf"),
+        Path("C:/Windows/Fonts/GARABD.TTF"),
+        Path("C:/Windows/Fonts/palab.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"),
+    ),
+    "serif_italic": (
+        Path("C:/Windows/Fonts/georgiai.ttf"),
+        Path("C:/Windows/Fonts/GARAIT.TTF"),
+        Path("C:/Windows/Fonts/palai.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf"),
+    ),
+    "clock": (
+        Path("C:/Windows/Fonts/georgiab.ttf"),
+        Path("C:/Windows/Fonts/BOD_B.TTF"),
+        Path("C:/Windows/Fonts/DUBAI-BOLD.TTF"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"),
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -65,10 +95,8 @@ def resolve_canvas_dimensions(
 
 def rotate_for_kindle_hardware(canvas: Image.Image, orientation: OrientationMode) -> Image.Image:
     """Rotate an upright landscape canvas so it aligns onto the 1072x1448 framebuffer."""
-    # Step 1: Portrait canvases already match native framebuffer orientation.
     if orientation == "portrait":
         return canvas
-    # Step 2: USB-on-right rotates 90 deg clockwise; USB-on-left rotates 90 deg counter-clockwise.
     if orientation == "landscape_right":
         return canvas.transpose(Image.Transpose.ROTATE_270)
     return canvas.transpose(Image.Transpose.ROTATE_90)
@@ -108,22 +136,14 @@ def format_current_clock(clock_24h: bool = False, now_dt: datetime | None = None
     return current_dt.strftime("%I:%M %p").lstrip("0")
 
 
-def load_font(size_px: int, variant: Literal["regular", "bold", "mono"] = "regular") -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+def load_font(size_px: int, variant: FontVariant = "regular") -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     """Resolve the first available TrueType font on the host OS."""
-    # Step 1: Pick the font path candidate list for the requested weight.
-    candidate_map = {
-        "regular": FONT_CANDIDATES_REGULAR,
-        "bold": FONT_CANDIDATES_BOLD,
-        "mono": FONT_CANDIDATES_MONO,
-    }
-    for font_path in candidate_map[variant]:
+    for font_path in FONT_CANDIDATES[variant]:
         if font_path.is_file():
             try:
                 return ImageFont.truetype(str(font_path), size=size_px)
             except OSError:
                 continue
-
-    # Step 2: Fall back gracefully to Pillow's built-in bitmap font in minimal environments.
     return ImageFont.load_default()
 
 
@@ -134,30 +154,24 @@ def wrap_text_to_width(
     max_pixel_width: int,
 ) -> list[str]:
     """Wrap text cleanly at word boundaries to fit within max_pixel_width."""
-    # Step 1: Normalize whitespace and short-circuit empty strings.
     cleaned_words = raw_text.strip().split()
     if not cleaned_words:
         return []
 
-    # Step 2: Greedily pack words per line using exact font bbox width measurements.
     wrapped_lines: list[str] = []
     current_line_words: list[str] = []
-
     for current_word in cleaned_words:
         candidate_line = " ".join([*current_line_words, current_word])
         candidate_box = draw_context.textbbox((0, 0), candidate_line, font=font)
         candidate_width = candidate_box[2] - candidate_box[0]
-
         if candidate_width <= max_pixel_width or not current_line_words:
             current_line_words.append(current_word)
             continue
-
         wrapped_lines.append(" ".join(current_line_words))
         current_line_words = [current_word]
 
     if current_line_words:
         wrapped_lines.append(" ".join(current_line_words))
-
     return wrapped_lines
 
 
@@ -168,13 +182,11 @@ def truncate_line_with_ellipsis(
     max_pixel_width: int,
 ) -> str:
     """Truncate a single line with '...' if its pixel width exceeds max_pixel_width."""
-    # Step 1: Return unchanged if the text already fits comfortably.
     normalized = " ".join(raw_text.strip().split())
     full_box = draw_context.textbbox((0, 0), normalized, font=font)
     if (full_box[2] - full_box[0]) <= max_pixel_width:
         return normalized
 
-    # Step 2: Trim characters from the right until text + '...' fits inside the bound.
     trimmed_text = normalized
     while len(trimmed_text) > 1:
         trimmed_text = trimmed_text[:-1].rstrip()
@@ -187,7 +199,6 @@ def truncate_line_with_ellipsis(
 
 def encode_grayscale_png(canvas: Image.Image) -> bytes:
     """Encode an 8-bit grayscale Pillow Image into compact PNG bytes."""
-    # Step 1: Ensure strict 8-bit grayscale mode for e-ink framebuffer compatibility.
     grayscale_canvas = canvas.convert("L")
     output_buffer = io.BytesIO()
     grayscale_canvas.save(output_buffer, format="PNG", optimize=True)
@@ -214,23 +225,23 @@ def draw_header_bar(
     right_status_text: str,
     compact_vertical: bool = False,
 ) -> int:
-    """Draw a high-contrast header strip and return the y-offset below the divider."""
-    # Step 1: Render black badge pill on the top-left and crisp status/clock on the right.
-    font_badge = load_font(24, "bold")
-    font_meta = load_font(26, "bold")
-    horizontal_margin = 56
-    top_margin = 34 if compact_vertical else 48
+    """Draw a refined editorial header strip and return the y-offset below the divider."""
+    # Step 1: Render crisp pill badge on the left and editorial clock/status on the right.
+    font_badge = load_font(28 if compact_vertical else 30, "bold")
+    font_meta = load_font(34 if compact_vertical else 36, "serif_bold")
+    horizontal_margin = 52
+    top_margin = 28 if compact_vertical else 42
 
     badge_box = draw_context.textbbox((0, 0), badge_text, font=font_badge)
     badge_text_height = badge_box[3] - badge_box[1]
-    badge_width = (badge_box[2] - badge_box[0]) + 34
-    badge_height = badge_text_height + 24
+    badge_width = (badge_box[2] - badge_box[0]) + 40
+    badge_height = badge_text_height + 26
     draw_context.rounded_rectangle(
         [horizontal_margin, top_margin, horizontal_margin + badge_width, top_margin + badge_height],
-        radius=10,
+        radius=12,
         fill=15,
     )
-    draw_context.text((horizontal_margin + 17, top_margin + 12 - badge_box[1]), badge_text, font=font_badge, fill=250)
+    draw_context.text((horizontal_margin + 20, top_margin + 13 - badge_box[1]), badge_text, font=font_badge, fill=250)
 
     # Step 2: Right-align clock and status indicator text vertically centered with badge.
     status_box = draw_context.textbbox((0, 0), right_status_text, font=font_meta)
@@ -241,13 +252,13 @@ def draw_header_bar(
         (canvas_width - horizontal_margin - status_width, status_y),
         right_status_text,
         font=font_meta,
-        fill=25,
+        fill=15,
     )
 
-    # Step 3: Draw crisp 2px horizontal hairline rule.
-    divider_y = top_margin + badge_height + (16 if compact_vertical else 24)
-    draw_context.line([(horizontal_margin, divider_y), (canvas_width - horizontal_margin, divider_y)], fill=180, width=2)
-    return divider_y + (20 if compact_vertical else 28)
+    # Step 3: Draw subtle horizontal rule separating header chrome from main canvas.
+    divider_y = top_margin + badge_height + (16 if compact_vertical else 22)
+    draw_context.line([(horizontal_margin, divider_y), (canvas_width - horizontal_margin, divider_y)], fill=175, width=2)
+    return divider_y + (18 if compact_vertical else 24)
 
 
 def render_spotify_lyrics_frame(
@@ -267,18 +278,18 @@ def render_spotify_lyrics_frame(
     current_time_text: str | None = None,
     clock_24h: bool = False,
 ) -> RenderedFrame:
-    """Render an e-ink optimized live Spotify lyrics display with live current clock."""
-    # Step 1: Resolve portrait or landscape drawing dimensions and format current local clock.
+    """Render paged 4-to-5 line Spotify lyrics in classy serif typography + live clock."""
+    # Step 1: Resolve upright dimensions and format current wall-clock time.
     canvas_width, canvas_height = resolve_canvas_dimensions(screen_width, screen_height, orientation)
     is_landscape = orientation != "portrait"
     canvas = Image.new("L", (canvas_width, canvas_height), 255)
     draw_context = ImageDraw.Draw(canvas)
-    horizontal_margin = 56
+    horizontal_margin = 52
     usable_width = canvas_width - (horizontal_margin * 2)
 
     clock_label = current_time_text or format_current_clock(clock_24h=clock_24h)
     playback_badge = "PLAYING" if is_playing else "PAUSED"
-    right_header = f"{clock_label}   |   {lyrics_source.upper()}"
+    right_header = f"{clock_label}  |  {lyrics_source.upper()}"
 
     cursor_y = draw_header_bar(
         draw_context=draw_context,
@@ -288,19 +299,19 @@ def render_spotify_lyrics_frame(
         compact_vertical=is_landscape,
     )
 
-    # Step 2: Render track title, artist/album subtitle, and playback progress bar.
-    font_title = load_font(46 if is_landscape else 52, "bold")
-    font_artist = load_font(28 if is_landscape else 32, "regular")
-    font_mono = load_font(22 if is_landscape else 24, "mono")
+    # Step 2: Render editorial serif track title, italic artist subtitle, and progress bar.
+    font_title = load_font(54 if is_landscape else 62, "serif_bold")
+    font_artist = load_font(34 if is_landscape else 38, "serif_italic")
+    font_mono = load_font(26 if is_landscape else 28, "mono")
 
     safe_title = truncate_line_with_ellipsis(draw_context, track_title or "No Track Active", font_title, usable_width)
     draw_context.text((horizontal_margin, cursor_y), safe_title, font=font_title, fill=0)
-    cursor_y += 56 if is_landscape else 66
+    cursor_y += 66 if is_landscape else 76
 
-    subtitle_raw = artist_name if not album_name else f"{artist_name}  |  {album_name}"
-    safe_subtitle = truncate_line_with_ellipsis(draw_context, subtitle_raw or "Connect Spotify or enable Demo", font_artist, usable_width)
-    draw_context.text((horizontal_margin, cursor_y), safe_subtitle, font=font_artist, fill=85)
-    cursor_y += 42 if is_landscape else 50
+    subtitle_raw = artist_name if not album_name else f"{artist_name}  -  {album_name}"
+    safe_subtitle = truncate_line_with_ellipsis(draw_context, subtitle_raw or "Waiting for track", font_artist, usable_width)
+    draw_context.text((horizontal_margin, cursor_y), safe_subtitle, font=font_artist, fill=75)
+    cursor_y += 48 if is_landscape else 56
 
     clamped_duration = max(duration_ms, 1)
     progress_ratio = min(1.0, max(0.0, progress_ms / clamped_duration))
@@ -308,120 +319,125 @@ def render_spotify_lyrics_frame(
     draw_context.rounded_rectangle(
         [horizontal_margin, cursor_y, canvas_width - horizontal_margin, cursor_y + bar_height],
         radius=5,
-        fill=220,
+        fill=222,
     )
-    filled_width = max(12, int(usable_width * progress_ratio))
+    filled_width = max(14, int(usable_width * progress_ratio))
     draw_context.rounded_rectangle(
         [horizontal_margin, cursor_y, horizontal_margin + filled_width, cursor_y + bar_height],
         radius=5,
-        fill=10,
+        fill=15,
     )
     cursor_y += 18 if is_landscape else 22
 
+    # Step 3: Render page indicator alongside timestamps so listeners track block flips cleanly.
+    page_size = 4 if is_landscape else 5
+    total_lines = len(lyric_lines)
+    clamped_active = min(max(0, active_line_index), max(0, total_lines - 1))
+    page_index = clamped_active // page_size if total_lines else 0
+    total_pages = max(1, (total_lines + page_size - 1) // page_size) if total_lines else 1
+    page_tag = f"PAGE {page_index + 1}/{total_pages}" if total_lines else ""
+
     time_left = format_milliseconds(progress_ms)
-    time_right = format_milliseconds(duration_ms)
-    draw_context.text((horizontal_margin, cursor_y), time_left, font=font_mono, fill=70)
+    time_right = f"{page_tag}   {format_milliseconds(duration_ms)}" if page_tag else format_milliseconds(duration_ms)
+    draw_context.text((horizontal_margin, cursor_y), time_left, font=font_mono, fill=65)
     right_box = draw_context.textbbox((0, 0), time_right, font=font_mono)
-    draw_context.text((canvas_width - horizontal_margin - (right_box[2] - right_box[0]), cursor_y), time_right, font=font_mono, fill=70)
-    cursor_y += 38 if is_landscape else 46
+    draw_context.text((canvas_width - horizontal_margin - (right_box[2] - right_box[0]), cursor_y), time_right, font=font_mono, fill=65)
+    cursor_y += 42 if is_landscape else 48
 
-    draw_context.line([(horizontal_margin, cursor_y), (canvas_width - horizontal_margin, cursor_y)], fill=200, width=2)
-    cursor_y += 28 if is_landscape else 42
+    draw_context.line([(horizontal_margin, cursor_y), (canvas_width - horizontal_margin, cursor_y)], fill=195, width=2)
+    cursor_y += 24 if is_landscape else 34
 
-    # Step 3: Draw synced lyric window adapted cleanly for portrait or landscape height.
+    # Step 4: Render fixed 4-line (landscape) or 5-line (portrait) block highlighting only active line.
     if not lyric_lines:
         empty_message = status_notice or "Waiting for active Spotify playback or synced lyrics."
-        font_notice = load_font(36, "regular")
+        font_notice = load_font(44, "serif")
         for wrapped_line in wrap_text_to_width(draw_context, empty_message, font_notice, usable_width):
             draw_context.text((horizontal_margin, cursor_y), wrapped_line, font=font_notice, fill=70)
-            cursor_y += 50
+            cursor_y += 58
     else:
-        _draw_lyrics_window(
+        _draw_paged_lyrics_block(
             draw_context=draw_context,
             lyric_lines=lyric_lines,
-            active_line_index=active_line_index,
+            clamped_active=clamped_active,
+            page_size=page_size,
             start_y=cursor_y,
             horizontal_margin=horizontal_margin,
             usable_width=usable_width,
-            max_y=canvas_height - 76,
+            max_y=canvas_height - 72,
             is_landscape=is_landscape,
         )
 
-    # Step 4: Render subtle footer note at the bottom edge.
-    footer_text = status_notice or f"{clock_label}  |  Kindle PW3 Wireless Hub  |  Swipe down from top to exit"
-    footer_font = load_font(20 if is_landscape else 22, "mono")
+    # Step 5: Render subtle footer with live time and source info.
+    footer_text = status_notice or f"{clock_label}  |  Kindle PW3 Desk Display"
+    footer_font = load_font(24 if is_landscape else 26, "mono")
     safe_footer = truncate_line_with_ellipsis(draw_context, footer_text, footer_font, usable_width)
-    draw_context.text((horizontal_margin, canvas_height - 46), safe_footer, font=footer_font, fill=120)
+    draw_context.text((horizontal_margin, canvas_height - 48), safe_footer, font=footer_font, fill=100)
 
-    # Step 5: Hash song + active lyric index + minute clock + orientation to avoid noisy flashes.
+    # Step 6: Trigger full screen clear only when flipping onto a new 4-to-5 line block.
+    active_offset_in_page = clamped_active % page_size if total_lines else 0
+    page_flipped = total_lines > 0 and active_offset_in_page == 0
     delta_signature = (
-        f"spotify|{orientation}|{clock_label}|{track_title}|{artist_name}|{is_playing}|{active_line_index}|{status_notice}"
+        f"spotify|{orientation}|{clock_label}|{track_title}|{artist_name}|{is_playing}|{clamped_active}|{status_notice}"
     ).encode("utf-8")
     return build_frame_pair(
         upright_canvas=canvas,
         orientation=orientation,
         delta_signature=delta_signature,
         recommended_poll_ms=800 if is_playing else 4000,
-        full_refresh_recommended=False,
+        full_refresh_recommended=page_flipped,
     )
 
 
-def _draw_lyrics_window(
+def _draw_paged_lyrics_block(
     draw_context: ImageDraw.ImageDraw,
     lyric_lines: list[str],
-    active_line_index: int,
+    clamped_active: int,
+    page_size: int,
     start_y: int,
     horizontal_margin: int,
     usable_width: int,
     max_y: int,
-    is_landscape: bool = False,
-) -> int:
-    """Render previous, highlighted active, and upcoming lyric lines cleanly without overlap."""
-    font_prev = load_font(32 if is_landscape else 36, "regular")
-    font_active = load_font(44 if is_landscape else 48, "bold")
-    font_next = load_font(32 if is_landscape else 36, "regular")
-    cursor_y = start_y
+    is_landscape: bool,
+) -> None:
+    """Draw a fixed block of 4-to-5 lines so only the highlight advances until page flip."""
+    # Step 1: Slice the current fixed page block of lyric lines.
+    block_start = (clamped_active // page_size) * page_size
+    block_lines = lyric_lines[block_start : block_start + page_size]
 
-    # Step 1: Render one muted context line before the active lyric if available.
-    if active_line_index > 0:
-        previous_line = lyric_lines[active_line_index - 1]
-        for wrapped_line in wrap_text_to_width(draw_context, previous_line, font_prev, usable_width)[:2]:
-            draw_context.text((horizontal_margin, cursor_y), wrapped_line, font=font_prev, fill=145)
-            cursor_y += 42 if is_landscape else 48
-        cursor_y += 14 if is_landscape else 22
+    font_inactive = load_font(40 if is_landscape else 44, "serif")
+    font_active = load_font(44 if is_landscape else 48, "serif_bold")
+    slot_height = max(110, (max_y - start_y - 10) // max(1, len(block_lines)))
 
-    # Step 2: Render the active line inside a solid high-contrast dark card.
-    clamped_active = min(max(0, active_line_index), len(lyric_lines) - 1)
-    active_wrapped = wrap_text_to_width(draw_context, lyric_lines[clamped_active], font_active, usable_width - 52)[:3]
-    line_height_active = 56 if is_landscape else 62
-    card_padding_y = 20 if is_landscape else 26
-    card_height = (len(active_wrapped) * line_height_active) + (card_padding_y * 2)
+    # Step 2: Render every line in its stationary slot; highlight active slot with dark card.
+    for local_idx, raw_line in enumerate(block_lines):
+        global_idx = block_start + local_idx
+        is_active = global_idx == clamped_active
+        slot_y = start_y + (local_idx * slot_height)
+        active_font = font_active if is_active else font_inactive
 
-    draw_context.rounded_rectangle(
-        [horizontal_margin, cursor_y, horizontal_margin + usable_width, cursor_y + card_height],
-        radius=18,
-        fill=15,
-    )
-    inner_y = cursor_y + card_padding_y
-    for active_line_part in active_wrapped:
-        draw_context.text((horizontal_margin + 26, inner_y), active_line_part, font=font_active, fill=252)
-        inner_y += line_height_active
-    cursor_y += card_height + (22 if is_landscape else 34)
+        wrapped = wrap_text_to_width(draw_context, raw_line, active_font, usable_width - 52)[:2]
+        line_step = 52 if is_landscape else 58
+        text_block_height = len(wrapped) * line_step
 
-    # Step 3: Render upcoming lines below the active card until vertical space runs out.
-    line_step = 42 if is_landscape else 48
-    for upcoming_index in range(clamped_active + 1, min(len(lyric_lines), clamped_active + 6)):
-        upcoming_wrapped = wrap_text_to_width(draw_context, lyric_lines[upcoming_index], font_next, usable_width)[:2]
-        needed_height = (len(upcoming_wrapped) * line_step) + 14
-        if cursor_y + needed_height > max_y:
-            break
-        fade_shade = 45 if upcoming_index == clamped_active + 1 else 95
-        for upcoming_part in upcoming_wrapped:
-            draw_context.text((horizontal_margin, cursor_y), upcoming_part, font=font_next, fill=fade_shade)
-            cursor_y += line_step
-        cursor_y += 12 if is_landscape else 18
+        if is_active:
+            card_height = min(slot_height - 12, text_block_height + 34)
+            card_top = slot_y + max(0, ((slot_height - 10) - card_height) // 2)
+            draw_context.rounded_rectangle(
+                [horizontal_margin, card_top, horizontal_margin + usable_width, card_top + card_height],
+                radius=16,
+                fill=15,
+            )
+            text_y = card_top + max(10, (card_height - text_block_height) // 2) - 4
+            for line_part in wrapped:
+                draw_context.text((horizontal_margin + 26, text_y), line_part, font=active_font, fill=252)
+                text_y += line_step
+            continue
 
-    return cursor_y
+        shade = 130 if global_idx < clamped_active else 55
+        text_y = slot_y + max(8, ((slot_height - 10) - text_block_height) // 2) - 4
+        for line_part in wrapped:
+            draw_context.text((horizontal_margin + 26, text_y), line_part, font=active_font, fill=shade)
+            text_y += line_step
 
 
 def render_table_clock_frame(
@@ -432,14 +448,13 @@ def render_table_clock_frame(
     now_dt: datetime | None = None,
     clock_24h: bool = False,
 ) -> RenderedFrame:
-    """Render an oversized high-contrast desk table clock in portrait or landscape."""
-    # Step 1: Resolve upright canvas dimensions and format crisp time/date strings.
+    """Render an oversized high-contrast editorial desk table clock in portrait or landscape."""
     canvas_width, canvas_height = resolve_canvas_dimensions(screen_width, screen_height, orientation)
     is_landscape = orientation != "portrait"
     current_dt = now_dt or datetime.now()
     canvas = Image.new("L", (canvas_width, canvas_height), 255)
     draw_context = ImageDraw.Draw(canvas)
-    horizontal_margin = 64
+    horizontal_margin = 56
     usable_width = canvas_width - (horizontal_margin * 2)
 
     if clock_24h:
@@ -458,11 +473,11 @@ def render_table_clock_frame(
         compact_vertical=is_landscape,
     )
 
-    # Step 2: Center oversized digital clock numerals horizontally and vertically.
-    clock_font_size = 300 if is_landscape else 250
-    font_clock = load_font(clock_font_size, "bold")
-    font_date = load_font(44 if is_landscape else 42, "regular")
-    font_footer = load_font(26 if is_landscape else 28, "mono")
+    # Step 2: Center oversized editorial clock numerals horizontally and vertically.
+    clock_font_size = 360 if is_landscape else 300
+    font_clock = load_font(clock_font_size, "clock")
+    font_date = load_font(52 if is_landscape else 48, "serif_italic")
+    font_footer = load_font(28 if is_landscape else 30, "mono")
 
     clock_box = draw_context.textbbox((0, 0), time_main, font=font_clock)
     clock_width = clock_box[2] - clock_box[0]
@@ -479,7 +494,7 @@ def render_table_clock_frame(
     draw_context.text((date_x, date_y), date_headline, font=font_date, fill=75)
 
     # Step 4: Render subtle divider and optional bottom Now Playing or status line.
-    footer_y = canvas_height - 76
+    footer_y = canvas_height - 74
     draw_context.line([(horizontal_margin, footer_y - 20), (canvas_width - horizontal_margin, footer_y - 20)], fill=200, width=2)
     footer_text = now_playing_summary or "Kindle Paperwhite 3  |  Swipe down from top to exit"
     safe_footer = truncate_line_with_ellipsis(draw_context, footer_text, font_footer, usable_width)
@@ -487,7 +502,6 @@ def render_table_clock_frame(
     footer_x = (canvas_width - (footer_box[2] - footer_box[0])) // 2
     draw_context.text((footer_x, footer_y), safe_footer, font=font_footer, fill=95)
 
-    # Step 5: Hash minute-level clock + orientation + ticker so Kindle updates cleanly once a minute.
     delta_signature = f"clock|{orientation}|{clock_24h}|{time_main}|{meridiem_label}|{date_headline}|{now_playing_summary}".encode("utf-8")
     return build_frame_pair(
         upright_canvas=canvas,
@@ -509,12 +523,11 @@ def render_leaderboard_frame(
     orientation: OrientationMode = "portrait",
 ) -> RenderedFrame:
     """Render a crisp 300 PPI e-ink leaderboard table in portrait or landscape."""
-    # Step 1: Initialize upright canvas for chosen orientation and header strip.
     canvas_width, canvas_height = resolve_canvas_dimensions(screen_width, screen_height, orientation)
     is_landscape = orientation != "portrait"
     canvas = Image.new("L", (canvas_width, canvas_height), 255)
     draw_context = ImageDraw.Draw(canvas)
-    horizontal_margin = 56
+    horizontal_margin = 52
     usable_width = canvas_width - (horizontal_margin * 2)
 
     cursor_y = draw_header_bar(
@@ -525,25 +538,23 @@ def render_leaderboard_frame(
         compact_vertical=is_landscape,
     )
 
-    # Step 2: Render board title and subtitle cleanly.
-    font_title = load_font(44 if is_landscape else 50, "bold")
-    font_sub = load_font(26 if is_landscape else 28, "regular")
+    font_title = load_font(54 if is_landscape else 60, "serif_bold")
+    font_sub = load_font(32 if is_landscape else 36, "serif_italic")
     safe_title = truncate_line_with_ellipsis(draw_context, title or "Leaderboard", font_title, usable_width)
     draw_context.text((horizontal_margin, cursor_y), safe_title, font=font_title, fill=0)
-    cursor_y += 54 if is_landscape else 64
+    cursor_y += 66 if is_landscape else 76
 
     safe_sub = truncate_line_with_ellipsis(draw_context, subtitle or "", font_sub, usable_width)
     if safe_sub:
-        draw_context.text((horizontal_margin, cursor_y), safe_sub, font=font_sub, fill=90)
-        cursor_y += 38 if is_landscape else 48
+        draw_context.text((horizontal_margin, cursor_y), safe_sub, font=font_sub, fill=80)
+        cursor_y += 46 if is_landscape else 54
 
     draw_context.line([(horizontal_margin, cursor_y), (canvas_width - horizontal_margin, cursor_y)], fill=190, width=2)
     cursor_y += 20 if is_landscape else 28
 
-    # Step 3: Draw rows fitting comfortably inside canvas height without clipping.
     normalized_entries = list(entries)[:9]
     if not normalized_entries:
-        empty_font = load_font(34, "regular")
+        empty_font = load_font(38, "serif")
         draw_context.text((horizontal_margin, cursor_y + 40), "No leaderboard entries configured yet.", font=empty_font, fill=90)
     else:
         _draw_leaderboard_rows(
@@ -575,13 +586,13 @@ def _draw_leaderboard_rows(
     is_landscape: bool,
 ) -> None:
     """Draw structured leaderboard cards stopping cleanly before bottom boundary."""
-    font_rank = load_font(28 if is_landscape else 30, "bold")
-    font_name = load_font(30 if is_landscape else 32, "bold")
-    font_detail = load_font(21 if is_landscape else 22, "regular")
-    font_score = load_font(28 if is_landscape else 30, "mono")
-    font_delta = load_font(21 if is_landscape else 22, "mono")
-    row_height = 88 if is_landscape else 98
-    row_gap = 12 if is_landscape else 14
+    font_rank = load_font(34 if is_landscape else 38, "serif_bold")
+    font_name = load_font(38 if is_landscape else 40, "bold")
+    font_detail = load_font(26 if is_landscape else 28, "regular")
+    font_score = load_font(32 if is_landscape else 36, "mono")
+    font_delta = load_font(24 if is_landscape else 26, "mono")
+    row_height = 104 if is_landscape else 114
+    row_gap = 14 if is_landscape else 16
     cursor_y = start_y
 
     for row_position, entry_item in enumerate(entries):
@@ -610,32 +621,32 @@ def _draw_leaderboard_rows(
         badge_fill = 250 if is_leader else 30
         badge_text_color = 15 if is_leader else 250
         draw_context.rounded_rectangle(
-            [horizontal_margin + 18, cursor_y + 16, horizontal_margin + 86, cursor_y + row_height - 16],
+            [horizontal_margin + 18, cursor_y + 16, horizontal_margin + 90, cursor_y + row_height - 16],
             radius=10,
             fill=badge_fill,
         )
         rank_label = f"#{row_rank}"
         rank_box = draw_context.textbbox((0, 0), rank_label, font=font_rank)
-        rank_x = horizontal_margin + 18 + ((68 - (rank_box[2] - rank_box[0])) // 2)
+        rank_x = horizontal_margin + 18 + ((72 - (rank_box[2] - rank_box[0])) // 2)
         draw_context.text((rank_x, cursor_y + ((row_height - (rank_box[3] - rank_box[1])) // 2) - rank_box[1]), rank_label, font=font_rank, fill=badge_text_color)
 
         score_box = draw_context.textbbox((0, 0), row_score, font=font_score)
         score_width = score_box[2] - score_box[0]
         score_x = horizontal_margin + usable_width - 24 - score_width
-        draw_context.text((score_x, cursor_y + 16), row_score, font=font_score, fill=text_primary)
+        draw_context.text((score_x, cursor_y + 14), row_score, font=font_score, fill=text_primary)
 
         if row_delta:
             delta_box = draw_context.textbbox((0, 0), row_delta, font=font_delta)
             delta_x = horizontal_margin + usable_width - 24 - (delta_box[2] - delta_box[0])
-            draw_context.text((delta_x, cursor_y + row_height - 36), row_delta, font=font_delta, fill=text_secondary)
+            draw_context.text((delta_x, cursor_y + row_height - 42), row_delta, font=font_delta, fill=text_secondary)
 
-        name_max_width = max(180, (score_x - 24) - (horizontal_margin + 108))
+        name_max_width = max(180, (score_x - 24) - (horizontal_margin + 112))
         safe_name = truncate_line_with_ellipsis(draw_context, row_name, font_name, name_max_width)
-        draw_context.text((horizontal_margin + 108, cursor_y + 14), safe_name, font=font_name, fill=text_primary)
+        draw_context.text((horizontal_margin + 112, cursor_y + 14), safe_name, font=font_name, fill=text_primary)
 
         if row_subtitle:
             safe_detail = truncate_line_with_ellipsis(draw_context, row_subtitle, font_detail, name_max_width)
-            draw_context.text((horizontal_margin + 108, cursor_y + row_height - 36), safe_detail, font=font_detail, fill=text_secondary)
+            draw_context.text((horizontal_margin + 112, cursor_y + row_height - 42), safe_detail, font=font_detail, fill=text_secondary)
 
         cursor_y += row_height + row_gap
 
@@ -649,7 +660,6 @@ def render_hosted_image_frame(
     orientation: OrientationMode = "portrait",
 ) -> RenderedFrame:
     """Convert any user-uploaded PNG/JPG/WebP into portrait or landscape e-ink PNG."""
-    # Step 1: Open source image and flatten transparency onto clean white paper background.
     canvas_width, canvas_height = resolve_canvas_dimensions(screen_width, screen_height, orientation)
     with Image.open(image_path) as source_image:
         normalized_image = ImageOps.exif_transpose(source_image)
@@ -660,7 +670,6 @@ def render_hosted_image_frame(
         else:
             composited_image = normalized_image.convert("L")
 
-    # Step 2: Fit to upright portrait or landscape target canvas preserving aspect ratio.
     if fit_mode == "cover":
         fitted_canvas = ImageOps.fit(
             composited_image,
@@ -678,7 +687,6 @@ def render_hosted_image_frame(
         paste_y = (canvas_height - contained_image.height) // 2
         fitted_canvas.paste(contained_image, (paste_x, paste_y))
 
-    # Step 3: Boost contrast slightly and optionally apply Floyd-Steinberg 16-shade e-ink dither.
     fitted_canvas = ImageEnhance.Contrast(fitted_canvas).enhance(1.08)
     if dither_enabled:
         palette_16 = [int(round(shade * 255 / 15)) for shade in range(16)]
@@ -723,29 +731,29 @@ def render_placeholder_frame(
         compact_vertical=(orientation != "portrait"),
     )
 
-    font_title = load_font(48 if orientation != "portrait" else 54, "bold")
-    font_body = load_font(30 if orientation != "portrait" else 34, "regular")
-    font_mono = load_font(26 if orientation != "portrait" else 28, "mono")
+    font_title = load_font(56 if orientation != "portrait" else 64, "serif_bold")
+    font_body = load_font(38 if orientation != "portrait" else 42, "serif")
+    font_mono = load_font(30 if orientation != "portrait" else 32, "mono")
 
     for line_part in wrap_text_to_width(draw_context, headline, font_title, usable_width):
         draw_context.text((horizontal_margin, cursor_y + 30), line_part, font=font_title, fill=10)
-        cursor_y += 62
+        cursor_y += 68
 
     cursor_y += 40
     for body_part in wrap_text_to_width(draw_context, instruction_text, font_body, usable_width):
         draw_context.text((horizontal_margin, cursor_y), body_part, font=font_body, fill=75)
-        cursor_y += 44
+        cursor_y += 52
 
     cursor_y += 38
     draw_context.rounded_rectangle(
-        [horizontal_margin, cursor_y, horizontal_margin + usable_width, cursor_y + 88],
+        [horizontal_margin, cursor_y, horizontal_margin + usable_width, cursor_y + 92],
         radius=14,
         fill=242,
         outline=180,
         width=2,
     )
     safe_url = truncate_line_with_ellipsis(draw_context, server_url, font_mono, usable_width - 40)
-    draw_context.text((horizontal_margin + 20, cursor_y + 26), safe_url, font=font_mono, fill=15)
+    draw_context.text((horizontal_margin + 20, cursor_y + 28), safe_url, font=font_mono, fill=15)
 
     return build_frame_pair(
         upright_canvas=canvas,
