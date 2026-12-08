@@ -15,7 +15,7 @@ from typing import Literal
 
 from kindle_desk_hub.config import AppSettings
 
-DisplayMode = Literal["spotify", "leaderboard", "png", "pdf"]
+DisplayMode = Literal["spotify", "clock", "leaderboard", "png", "pdf"]
 DisplayOrientation = Literal["portrait", "landscape_right", "landscape_left"]
 
 
@@ -153,8 +153,13 @@ class StateStore:
             self._save_locked()
             return self._state.force_full_refresh_nonce
 
-    def record_kindle_poll(self, user_agent: str) -> None:
-        """Update live telemetry of the most recent Kindle poll without disk churn."""
+    def record_kindle_poll(self, user_agent: str, client_ip: str = "") -> None:
+        """Update live telemetry and auto-capture non-loopback Kindle LAN IP."""
         with self._lock:
             self._state.last_kindle_poll_epoch = time.time()
             self._state.last_kindle_user_agent = user_agent
+            cleaned_ip = client_ip.strip()
+            if cleaned_ip and cleaned_ip not in ("127.0.0.1", "::1", "localhost", "testclient"):
+                if self._state.kindle_device_ip != cleaned_ip:
+                    self._state.kindle_device_ip = cleaned_ip
+                    self._save_locked()

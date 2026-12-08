@@ -22,6 +22,7 @@
 
       <div class="mode-pills" role="tablist" aria-label="Display mode">
         <button class="mode-pill active" data-mode="spotify" type="button">Spotify Lyrics</button>
+        <button class="mode-pill" data-mode="clock" type="button">Table Clock</button>
         <button class="mode-pill" data-mode="leaderboard" type="button">Leaderboard</button>
         <button class="mode-pill" data-mode="png" type="button">Hosted PNGs</button>
         <button class="mode-pill" data-mode="pdf" type="button">PDF Streamer</button>
@@ -77,7 +78,7 @@
         <div class="card-head">
           <div>
             <h2>Spotify Realtime Lyrics</h2>
-            <p class="muted">Tracks live playback with your Spotify token, fetches synced lyrics via optional sp_dc cookie or open LRCLIB fallback.</p>
+            <p class="muted">Auto-detects Spotify playing on this Windows PC with zero login needed and syncs lyrics via LRCLIB (or optional OAuth below for remote playback).</p>
           </div>
           <label class="toggle-wrap">
             <input id="spotifyDemoToggle" type="checkbox" />
@@ -118,6 +119,17 @@
           <a id="spotifyOAuthLink" class="btn-secondary" href="/api/spotify/login">Connect via Spotify OAuth</a>
           <span class="hint-mono" id="spotifyRedirectHint">Redirect URI: http://127.0.0.1:8787/api/spotify/callback</span>
         </div>
+      </article>
+
+      <article id="panel-clock" class="bento-card mode-panel">
+        <div class="card-head">
+          <div>
+            <h2>Standby Table Clock</h2>
+            <p class="muted">Oversized digital clock and date with minute-level e-ink refresh and optional Spotify Now Playing ticker. Also works standalone on Kindle when your PC is off.</p>
+          </div>
+          <button class="btn-primary" type="button" onclick="switchMode('clock')">Show Table Clock</button>
+        </div>
+        <p class="muted">Tip: Toggle Portrait / Landscape or 24h Clock above, or tap <strong>Table Clock</strong> directly inside your Kindle Library.</p>
       </article>
 
       <article id="panel-leaderboard" class="bento-card mode-panel">
@@ -241,13 +253,14 @@
         <div class="card-head">
           <div>
             <h2>Direct Kindle Push Receiver (Port 8080)</h2>
-            <p class="muted">Optional direct push when running "Kindle Push Receiver (Port 8080)" on your Paperwhite over Wi-Fi.</p>
+            <p class="muted">Auto-fills when your Kindle connects on local Wi-Fi (no Tailscale or manual IP typing needed). Tap "Wireless Receiver :8080" on Kindle to open port 8080.</p>
           </div>
+          <button id="discoverKindleBtn" class="btn-secondary" type="button">Auto-Detect IP</button>
         </div>
         <div class="form-grid">
           <label class="field">
-            <span>Kindle Wi-Fi IP Address</span>
-            <input id="kindleIpInput" type="text" placeholder="e.g. 10.10.33.142" />
+            <span>Kindle Wi-Fi IP (Auto-Captured on Connect)</span>
+            <input id="kindleIpInput" type="text" placeholder="Auto-filled when Kindle connects" />
           </label>
           <label class="field">
             <span>Kindle Open Port</span>

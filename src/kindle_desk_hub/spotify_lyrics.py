@@ -18,12 +18,14 @@ from urllib.parse import urlencode
 import httpx
 
 from kindle_desk_hub.state_store import RuntimeState, StateStore
+from kindle_desk_hub.windows_media import LocalMediaState, read_local_spotify_smtc
 
 SPOTIFY_ACCOUNTS_BASE = "https://accounts.spotify.com"
 SPOTIFY_API_BASE = "https://api.spotify.com/v1"
 SPOTIFY_WEB_TOKEN_URL = "https://open.spotify.com/get_access_token?reason=transport&productType=web_player"
 SPOTIFY_COLOR_LYRICS_URL = "https://spclient.wg.spotify.com/color-lyrics/v2/track"
 LRCLIB_API_URL = "https://lrclib.net/api/get"
+LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
 
 LRC_LINE_PATTERN = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 
@@ -166,11 +168,18 @@ def refresh_spotify_access_token(
 class SpotifyLyricsService:
     """Coordinated Spotify playback poller and synced lyrics resolver with disk cache."""
 
-    def __init__(self, state_store: StateStore, cache_dir: Path, http_client: httpx.Client | None = None) -> None:
+    def __init__(
+        self,
+        state_store: StateStore,
+        cache_dir: Path,
+        http_client: httpx.Client | None = None,
+        local_media_reader: object | None = None,
+    ) -> None:
         self._state_store = state_store
         self._lyrics_cache_dir = cache_dir / "lyrics"
         self._lyrics_cache_dir.mkdir(parents=True, exist_ok=True)
         self._http_client = http_client
+        self._local_media_reader = local_media_reader if local_media_reader is not None else read_local_spotify_smtc
         self._lock = threading.RLock()
         self._last_poll_epoch: float = 0.0
         self._last_snapshot: PlaybackSnapshot | None = None
@@ -219,43 +228,92 @@ class SpotifyLyricsService:
         """Return interpolated live Spotify playback + synced lyrics snapshot."""
         runtime_state = self._state_store.snapshot()
 
-        # Step 1: Use demo playback explicitly when enabled or when no Spotify credentials exist.
-        has_oauth_creds = bool(runtime_state.spotify_access_token or runtime_state.spotify_refresh_token)
-        if runtime_state.spotify_demo_mode or not has_oauth_creds:
-            demo_snapshot = self.get_demo_snapshot()
-            if not has_oauth_creds and not runtime_state.spotify_demo_mode:
-                return PlaybackSnapshot(
-                    **{
-                        **demo_snapshot.__dict__,
-                        "status_notice": "No Spotify token set yet - showing Demo preview. Add token in Studio.",
-                    }
-                )
-            return demo_snapshot
+        # Step 1: Use demo playback explicitly when user enables Demo Preview.
+        if runtime_state.spotify_demo_mode:
+            return self.get_demo_snapshot()
 
-        # Step 2: Interpolate local progress_ms between 2.2s API polls to avoid rate limits.
+        # Step 2: Interpolate local progress_ms between short API/SMTC polls.
         with self._lock:
             now_epoch = time.time()
-            if self._last_snapshot is not None and (now_epoch - self._last_poll_epoch) < 2.2:
-                cached = self._last_snapshot
-                if cached.is_playing:
-                    delta_ms = int((now_epoch - self._last_playback_fetched_epoch) * 1000)
-                    interpolated_ms = min(cached.duration_ms, cached.progress_ms + delta_ms)
-                    return PlaybackSnapshot(
-                        **{
-                            **cached.__dict__,
-                            "progress_ms": interpolated_ms,
-                            "active_index": find_active_lyric_index(cached.cues, interpolated_ms),
-                        }
-                    )
-                return cached
+            if self._last_snapshot is not None and (now_epoch - self._last_poll_epoch) < 1.2:
+                return self._interpolate_snapshot(self._last_snapshot, now_epoch)
 
-        # Step 3: Poll Spotify currently-playing endpoint and update cache.
-        fresh_snapshot = self._poll_spotify_playback(runtime_state)
+        # Step 3: Prefer Spotify Web API when OAuth tokens exist; otherwise read Windows SMTC.
+        has_oauth_creds = bool(runtime_state.spotify_access_token or runtime_state.spotify_refresh_token)
+        fresh_snapshot = (
+            self._poll_spotify_playback(runtime_state)
+            if has_oauth_creds
+            else self._poll_local_windows_media(runtime_state)
+        )
+
+        # Step 4: If OAuth was idle or errored, try Windows SMTC before falling back to Demo.
+        if has_oauth_creds and fresh_snapshot.lyrics_source in ("IDLE", "NONE", "ERROR"):
+            local_snapshot = self._poll_local_windows_media(runtime_state)
+            if local_snapshot is not None:
+                fresh_snapshot = local_snapshot
+
+        if fresh_snapshot is None:
+            demo_snapshot = self.get_demo_snapshot()
+            fresh_snapshot = PlaybackSnapshot(
+                **{
+                    **demo_snapshot.__dict__,
+                    "status_notice": "No active Spotify playback detected on PC - showing Demo preview.",
+                }
+            )
+
         with self._lock:
             self._last_poll_epoch = time.time()
             self._last_playback_fetched_epoch = self._last_poll_epoch
             self._last_snapshot = fresh_snapshot
         return fresh_snapshot
+
+    def _interpolate_snapshot(self, cached: PlaybackSnapshot, now_epoch: float) -> PlaybackSnapshot:
+        """Advance track progress_ms smoothly between external playback polls."""
+        if not cached.is_playing:
+            return cached
+        delta_ms = int((now_epoch - self._last_playback_fetched_epoch) * 1000)
+        interpolated_ms = min(cached.duration_ms, cached.progress_ms + delta_ms)
+        return PlaybackSnapshot(
+            **{
+                **cached.__dict__,
+                "progress_ms": interpolated_ms,
+                "active_index": find_active_lyric_index(cached.cues, interpolated_ms),
+            }
+        )
+
+    def _poll_local_windows_media(self, runtime_state: RuntimeState) -> PlaybackSnapshot | None:
+        """Read currently playing track from Windows SMTC and resolve synced lyrics."""
+        local_state = self._local_media_reader() if callable(self._local_media_reader) else None
+        if not isinstance(local_state, LocalMediaState):
+            return None
+
+        cache_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", f"smtc_{local_state.artist_name}_{local_state.track_title}")
+        lyrics_source, lyric_cues = self.resolve_synced_lyrics(
+            track_id=cache_slug,
+            track_title=local_state.track_title,
+            artist_name=local_state.artist_name,
+            album_name=local_state.album_name,
+            duration_ms=local_state.duration_ms,
+            sp_dc_cookie="",
+        )
+        notice_text = (
+            f"Windows Spotify Sync ({lyrics_source})"
+            if lyric_cues
+            else "No synced lyrics found on LRCLIB for this track."
+        )
+        return PlaybackSnapshot(
+            track_id=cache_slug,
+            track_title=local_state.track_title,
+            artist_name=local_state.artist_name,
+            album_name=local_state.album_name,
+            progress_ms=local_state.progress_ms,
+            duration_ms=local_state.duration_ms,
+            is_playing=local_state.is_playing,
+            lyrics_source=lyrics_source,
+            cues=lyric_cues,
+            active_index=find_active_lyric_index(lyric_cues, local_state.progress_ms),
+            status_notice=notice_text,
+        )
 
     def _ensure_valid_access_token(self, runtime_state: RuntimeState) -> str:
         """Return a fresh access token, refreshing automatically when near expiry."""
@@ -510,36 +568,64 @@ class SpotifyLyricsService:
         album_name: str,
         duration_ms: int,
     ) -> list[LyricCue]:
-        """Fetch community time-synced LRC lyrics from LRCLIB with no auth required."""
+        """Fetch community time-synced LRC lyrics from LRCLIB exact get or fuzzy search."""
+        headers = {"User-Agent": "KindleDeskHub/0.1 (local e-ink display)"}
+        target_seconds = max(1, duration_ms // 1000)
+
+        # Step 1: Try exact /api/get first when duration aligns closely.
         try:
             query_params: dict[str, object] = {
                 "track_name": track_title,
                 "artist_name": artist_name,
-                "duration": max(1, duration_ms // 1000),
+                "duration": target_seconds,
             }
             if album_name:
                 query_params["album_name"] = album_name
 
-            response = self._run_get(
-                LRCLIB_API_URL,
-                headers={"User-Agent": "KindleDeskHub/0.1 (local e-ink display)"},
-                params=query_params,
+            response = self._run_get(LRCLIB_API_URL, headers=headers, params=query_params)
+            if response.status_code == 200:
+                cues = self._extract_lrclib_cues(response.json())
+                if cues:
+                    return cues
+        except (httpx.HTTPError, ValueError, TypeError):
+            pass
+
+        # Step 2: Fall back to /api/search to tolerate radio/album duration differences.
+        return self._search_lrclib_lyrics(track_title, artist_name, target_seconds, headers)
+
+    def _search_lrclib_lyrics(
+        self,
+        track_title: str,
+        artist_name: str,
+        target_seconds: int,
+        headers: dict[str, str],
+    ) -> list[LyricCue]:
+        """Search LRCLIB and pick the closest-duration candidate with synced lyrics."""
+        try:
+            search_resp = self._run_get(
+                LRCLIB_SEARCH_URL,
+                headers=headers,
+                params={"track_name": track_title, "artist_name": artist_name},
             )
-            if response.status_code >= 400:
+            if search_resp.status_code >= 400:
+                return []
+            candidates = search_resp.json()
+            if not isinstance(candidates, list) or not candidates:
                 return []
 
-            payload = response.json()
-            synced_lrc = str(payload.get("syncedLyrics") or "")
-            if synced_lrc:
-                return parse_lrc_timestamps(synced_lrc)
-
-            plain_lyrics = str(payload.get("plainLyrics") or "")
-            if plain_lyrics:
-                return [
-                    LyricCue(start_ms=0, text=line.strip())
-                    for line in plain_lyrics.splitlines()
-                    if line.strip()
-                ]
-            return []
+            synced_candidates = [item for item in candidates if item.get("syncedLyrics")]
+            ranked_pool = synced_candidates or candidates
+            ranked_pool.sort(key=lambda item: abs(float(item.get("duration") or target_seconds) - target_seconds))
+            return self._extract_lrclib_cues(ranked_pool[0])
         except (httpx.HTTPError, ValueError, TypeError):
             return []
+
+    def _extract_lrclib_cues(self, payload: dict[str, object]) -> list[LyricCue]:
+        """Extract synced or plain LyricCue entries from a single LRCLIB record."""
+        synced_lrc = str(payload.get("syncedLyrics") or "")
+        if synced_lrc:
+            return parse_lrc_timestamps(synced_lrc)
+        plain_lyrics = str(payload.get("plainLyrics") or "")
+        if plain_lyrics:
+            return [LyricCue(start_ms=0, text=line.strip()) for line in plain_lyrics.splitlines() if line.strip()]
+        return []

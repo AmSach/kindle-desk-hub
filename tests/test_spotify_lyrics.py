@@ -14,6 +14,7 @@ from kindle_desk_hub.spotify_lyrics import (
     parse_lrc_timestamps,
 )
 from kindle_desk_hub.state_store import StateStore
+from kindle_desk_hub.windows_media import LocalMediaState
 
 
 def test_lrc_parsing_and_active_cue_matching() -> None:
@@ -80,7 +81,12 @@ def test_spotify_service_uses_sp_dc_and_falls_back_to_lrclib(tmp_path: Path) -> 
         return httpx.Response(404)
 
     mock_client = httpx.Client(transport=httpx.MockTransport(mock_handler))
-    service = SpotifyLyricsService(state_store=store, cache_dir=settings.cache_dir, http_client=mock_client)
+    service = SpotifyLyricsService(
+        state_store=store,
+        cache_dir=settings.cache_dir,
+        http_client=mock_client,
+        local_media_reader=lambda: None,
+    )
 
     snapshot = service.get_live_snapshot()
     assert snapshot.track_title == "Starlight"
@@ -129,8 +135,55 @@ def test_spotify_service_refreshes_expired_token_on_401(tmp_path: Path) -> None:
         return httpx.Response(404)
 
     mock_client = httpx.Client(transport=httpx.MockTransport(mock_handler))
-    service = SpotifyLyricsService(state_store=store, cache_dir=settings.cache_dir, http_client=mock_client)
+    service = SpotifyLyricsService(
+        state_store=store,
+        cache_dir=settings.cache_dir,
+        http_client=mock_client,
+        local_media_reader=lambda: None,
+    )
     snapshot = service.get_live_snapshot()
     assert attempt_counter["player_calls"] == 2
     assert snapshot.lyrics_source == "IDLE"
     assert store.snapshot().spotify_access_token == "fresh-tok"
+
+
+def test_windows_smtc_zero_login_and_lrclib_search_fallback(tmp_path: Path) -> None:
+    """Service reads local Windows SMTC playback with no OAuth and searches LRCLIB on /get 404."""
+    settings = AppSettings.from_root(tmp_path)
+    store = StateStore(settings)
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        url_str = str(request.url)
+        if "lrclib.net/api/get" in url_str:
+            return httpx.Response(404)
+        if "lrclib.net/api/search" in url_str:
+            return httpx.Response(
+                200,
+                json=[
+                    {"duration": 210.0, "syncedLyrics": "[00:01.00]Far duration"},
+                    {"duration": 179.0, "syncedLyrics": "[00:02.00]Matched line\n[00:10.00]Active SMTC lyric"},
+                ],
+            )
+        return httpx.Response(404)
+
+    mock_media = LocalMediaState(
+        app_id="Spotify.exe",
+        track_title="All For Me",
+        artist_name="Mariah the Scientist",
+        album_name="RY RY WORLD",
+        progress_ms=11500,
+        duration_ms=174000,
+        is_playing=True,
+    )
+    mock_client = httpx.Client(transport=httpx.MockTransport(mock_handler))
+    service = SpotifyLyricsService(
+        state_store=store,
+        cache_dir=settings.cache_dir,
+        http_client=mock_client,
+        local_media_reader=lambda: mock_media,
+    )
+
+    snapshot = service.get_live_snapshot()
+    assert snapshot.track_title == "All For Me"
+    assert snapshot.lyrics_source == "LRCLIB"
+    assert snapshot.cues[snapshot.active_index].text == "Active SMTC lyric"

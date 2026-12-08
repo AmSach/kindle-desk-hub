@@ -91,6 +91,9 @@ def build_staging_bundles() -> None:
     client_source_dir = PROJECT_ROOT / "kindle_client"
     for script_name in (
         "desk_hub_pull.sh",
+        "desk_hub_clock.sh",
+        "desk_lamp.sh",
+        "toggle_orientation.sh",
         "desk_hub_push_launcher.sh",
         "desk_hub_push_receiver.lua",
         "koreader_launcher.sh",

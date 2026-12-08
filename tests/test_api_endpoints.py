@@ -103,6 +103,20 @@ def test_end_to_end_wireless_display_routes(tmp_path: Path) -> None:
     assert orient_resp.status_code == 200
     assert orient_resp.json()["display_orientation"] == "landscape_right"
 
+    assert client.post("/api/mode", json={"mode": "clock"}).status_code == 200
+    assert client.get("/api/kindle/meta").json()["mode"] == "clock"
+
+    toggle_resp = client.post("/api/orientation/toggle")
+    assert toggle_resp.status_code == 200
+    assert toggle_resp.json()["display_orientation"] == "portrait"
+    assert client.post("/api/orientation", json={"orientation": "landscape_right"}).status_code == 200
+
+    # Step 6: Verify automatic Kindle IP registration without manual user entry.
+    reg_resp = client.post("/api/kindle/register?port=8080&ip=10.10.33.144")
+    assert reg_resp.status_code == 200
+    assert reg_resp.json()["kindle_ip"] == "10.10.33.144"
+    assert client.get("/api/status").json()["kindle_device_ip"] == "10.10.33.144"
+
     preview_resp = client.get("/api/kindle/preview.png")
     assert preview_resp.status_code == 200
     with Image.open(io.BytesIO(preview_resp.content)) as preview_img:

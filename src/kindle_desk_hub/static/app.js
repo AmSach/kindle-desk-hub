@@ -421,6 +421,16 @@ function bindEvents() {
     showToast(res.ok ? "Pushed frame to Kindle :8080" : res.message);
   });
 
+  document.getElementById("discoverKindleBtn").addEventListener("click", async () => {
+    document.getElementById("pushFeedback").textContent = "Scanning local Wi-Fi for Kindle :8080...";
+    const res = await apiJson("/api/kindle/discover", { method: "POST" });
+    if (res.found && res.kindle_ip) {
+      document.getElementById("kindleIpInput").value = res.kindle_ip;
+    }
+    document.getElementById("pushFeedback").textContent = res.message;
+    showToast(res.found ? `Found Kindle at ${res.kindle_ip}` : "No :8080 receiver found yet");
+  });
+
   wireDropzone("pngDropzone", "pngFileInput", "/api/pngs/upload", loadStatus);
   wireDropzone("pdfDropzone", "pdfFileInput", "/api/pdfs/upload", loadStatus);
 }

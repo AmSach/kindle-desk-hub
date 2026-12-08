@@ -424,6 +424,80 @@ def _draw_lyrics_window(
     return cursor_y
 
 
+def render_table_clock_frame(
+    now_playing_summary: str = "",
+    screen_width: int = DEFAULT_WIDTH,
+    screen_height: int = DEFAULT_HEIGHT,
+    orientation: OrientationMode = "portrait",
+    now_dt: datetime | None = None,
+    clock_24h: bool = False,
+) -> RenderedFrame:
+    """Render an oversized high-contrast desk table clock in portrait or landscape."""
+    # Step 1: Resolve upright canvas dimensions and format crisp time/date strings.
+    canvas_width, canvas_height = resolve_canvas_dimensions(screen_width, screen_height, orientation)
+    is_landscape = orientation != "portrait"
+    current_dt = now_dt or datetime.now()
+    canvas = Image.new("L", (canvas_width, canvas_height), 255)
+    draw_context = ImageDraw.Draw(canvas)
+    horizontal_margin = 64
+    usable_width = canvas_width - (horizontal_margin * 2)
+
+    if clock_24h:
+        time_main = current_dt.strftime("%H:%M")
+        meridiem_label = "24H"
+    else:
+        time_main = current_dt.strftime("%I:%M").lstrip("0")
+        meridiem_label = current_dt.strftime("%p")
+
+    date_headline = current_dt.strftime("%A, %B %d, %Y")
+    cursor_y = draw_header_bar(
+        draw_context=draw_context,
+        canvas_width=canvas_width,
+        badge_text="TABLE CLOCK",
+        right_status_text=meridiem_label,
+        compact_vertical=is_landscape,
+    )
+
+    # Step 2: Center oversized digital clock numerals horizontally and vertically.
+    clock_font_size = 300 if is_landscape else 250
+    font_clock = load_font(clock_font_size, "bold")
+    font_date = load_font(44 if is_landscape else 42, "regular")
+    font_footer = load_font(26 if is_landscape else 28, "mono")
+
+    clock_box = draw_context.textbbox((0, 0), time_main, font=font_clock)
+    clock_width = clock_box[2] - clock_box[0]
+    clock_height = clock_box[3] - clock_box[1]
+    clock_x = ((canvas_width - clock_width) // 2) - clock_box[0]
+    available_mid_height = (canvas_height - 130) - cursor_y
+    clock_y = cursor_y + max(20, (available_mid_height - clock_height - 110) // 2) - clock_box[1]
+    draw_context.text((clock_x, clock_y), time_main, font=font_clock, fill=10)
+
+    # Step 3: Draw full weekday and date centered directly beneath the clock.
+    date_y = clock_y + clock_box[1] + clock_height + 46
+    date_box = draw_context.textbbox((0, 0), date_headline, font=font_date)
+    date_x = (canvas_width - (date_box[2] - date_box[0])) // 2
+    draw_context.text((date_x, date_y), date_headline, font=font_date, fill=75)
+
+    # Step 4: Render subtle divider and optional bottom Now Playing or status line.
+    footer_y = canvas_height - 76
+    draw_context.line([(horizontal_margin, footer_y - 20), (canvas_width - horizontal_margin, footer_y - 20)], fill=200, width=2)
+    footer_text = now_playing_summary or "Kindle Paperwhite 3  |  Swipe down from top to exit"
+    safe_footer = truncate_line_with_ellipsis(draw_context, footer_text, font_footer, usable_width)
+    footer_box = draw_context.textbbox((0, 0), safe_footer, font=font_footer)
+    footer_x = (canvas_width - (footer_box[2] - footer_box[0])) // 2
+    draw_context.text((footer_x, footer_y), safe_footer, font=font_footer, fill=95)
+
+    # Step 5: Hash minute-level clock + orientation + ticker so Kindle updates cleanly once a minute.
+    delta_signature = f"clock|{orientation}|{clock_24h}|{time_main}|{meridiem_label}|{date_headline}|{now_playing_summary}".encode("utf-8")
+    return build_frame_pair(
+        upright_canvas=canvas,
+        orientation=orientation,
+        delta_signature=delta_signature,
+        recommended_poll_ms=5000,
+        full_refresh_recommended=False,
+    )
+
+
 def render_leaderboard_frame(
     title: str,
     subtitle: str,

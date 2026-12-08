@@ -1,9 +1,10 @@
 #!/bin/sh
 # Kindle Desk Hub - Wireless Pull Display Client for PW3 (5.16.2.1.1)
-# Polls the PC server's /api/kindle/meta.txt and draws updates via FBInk.
+# Optional argument $1 sets active PC mode on startup (spotify, clock, leaderboard, png, pdf).
 
 set -u
 
+TARGET_MODE="${1:-}"
 CONFIG_FILE="/mnt/us/desk_hub/config.sh"
 if [ -f "${CONFIG_FILE}" ]; then
     . "${CONFIG_FILE}"
@@ -15,7 +16,6 @@ FRAME_TMP="/var/tmp/desk_frame.png"
 FBINK_BIN="/var/tmp/fbink"
 CURL_BIN="/usr/bin/curl"
 
-# Locate FBInk (WinterBreak jb.sh installs to /mnt/us/libkh/bin/fbink; KOReader also bundles one)
 FBINK_SOURCE=""
 for candidate in /mnt/us/koreader/fbink /mnt/us/libkh/bin/fbink /var/local/kmc/bin/fbink; do
     if [ -f "${candidate}" ]; then
@@ -29,7 +29,6 @@ if [ -z "${FBINK_SOURCE}" ]; then
     exit 1
 fi
 
-# /mnt/us is mounted noexec, so copy FBInk into tmpfs first
 cp -pf "${FBINK_SOURCE}" "${FBINK_BIN}"
 chmod 777 "${FBINK_BIN}"
 
@@ -40,11 +39,17 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# Keep screen awake and apply desired desk frontlight intensity (0..24)
 lipc-set-prop com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
 lipc-set-prop com.lab126.powerd flIntensity "${BRIGHTNESS_LEVEL}" >/dev/null 2>&1 || true
 
-"${FBINK_BIN}" -q -f -c -m -M "Connecting to Kindle Desk Hub at ${SERVER_URL}..."
+if [ -n "${TARGET_MODE}" ]; then
+    "${CURL_BIN}" -fsS --connect-timeout 3 --max-time 5 -X POST \
+        -H "Content-Type: application/json" \
+        -d "{\"mode\":\"${TARGET_MODE}\"}" \
+        "${SERVER_URL}/api/mode" >/dev/null 2>&1 || true
+fi
+
+"${FBINK_BIN}" -q -f -c -m -M "Connecting to Kindle Desk Hub (${TARGET_MODE:-auto})..."
 
 LAST_HASH=""
 PARTIAL_UPDATES=0

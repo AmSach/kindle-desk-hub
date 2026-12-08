@@ -3,11 +3,17 @@
 
 set -u
 
+CONFIG_FILE="/mnt/us/desk_hub/config.sh"
+if [ -f "${CONFIG_FILE}" ]; then
+    . "${CONFIG_FILE}"
+fi
+
 KOREADER_DIR="/mnt/us/koreader"
 RECEIVER_LUA="/mnt/us/desk_hub/desk_hub_push_receiver.lua"
 FBINK_BIN="/var/tmp/fbink"
 LUAJIT_BIN="/var/tmp/luajit"
 PUSH_PORT="8080"
+SERVER_URL="${SERVER_URL:-http://10.10.33.207:8787}"
 
 if [ ! -f "${KOREADER_DIR}/luajit" ] || [ ! -f "${KOREADER_DIR}/fbink" ]; then
     echo "KOReader directory with luajit and fbink is required at ${KOREADER_DIR}."
@@ -34,6 +40,8 @@ lipc-set-prop com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
 KINDLE_IP="$(ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -n 1)"
 if [ -z "${KINDLE_IP}" ]; then
     KINDLE_IP="Check Wi-Fi IP"
+else
+    /usr/bin/curl -fsS --connect-timeout 2 --max-time 4 -X POST "${SERVER_URL}/api/kindle/register?port=${PUSH_PORT}&ip=${KINDLE_IP}" >/dev/null 2>&1 || true
 fi
 
 "${FBINK_BIN}" -q -f -c -m -M "Push Receiver Ready: http://${KINDLE_IP}:${PUSH_PORT}/display"

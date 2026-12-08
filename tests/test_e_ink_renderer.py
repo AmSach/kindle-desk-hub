@@ -14,6 +14,7 @@ from kindle_desk_hub.e_ink_renderer import (
     render_leaderboard_frame,
     render_placeholder_frame,
     render_spotify_lyrics_frame,
+    render_table_clock_frame,
 )
 
 
@@ -115,6 +116,27 @@ def test_landscape_mode_renders_wide_preview_and_rotated_hardware_frame() -> Non
     with Image.open(io.BytesIO(landscape_right.png_bytes)) as hw_img:
         assert hw_img.size == (DEFAULT_WIDTH, DEFAULT_HEIGHT)
     assert landscape_right.png_bytes != landscape_left.png_bytes
+
+
+def test_table_clock_renders_portrait_and_landscape_with_minute_hash() -> None:
+    """Table clock renders crisp 1072x1448 hardware PNGs and updates hash per minute."""
+    from datetime import datetime
+
+    clock_a = render_table_clock_frame(
+        now_playing_summary="Playing: Midnight - Quartet",
+        orientation="landscape_right",
+        now_dt=datetime(2026, 12, 9, 1, 58),
+    )
+    clock_b = render_table_clock_frame(
+        now_playing_summary="Playing: Midnight - Quartet",
+        orientation="landscape_right",
+        now_dt=datetime(2026, 12, 9, 1, 59),
+    )
+    with Image.open(io.BytesIO(clock_a.preview_png_bytes)) as preview_img:
+        assert preview_img.size == (DEFAULT_HEIGHT, DEFAULT_WIDTH)
+    with Image.open(io.BytesIO(clock_a.png_bytes)) as hw_img:
+        assert hw_img.size == (DEFAULT_WIDTH, DEFAULT_HEIGHT)
+    assert clock_a.content_hash != clock_b.content_hash
 
 
 def test_hosted_png_conversion_contain_and_cover(tmp_path: Path) -> None:

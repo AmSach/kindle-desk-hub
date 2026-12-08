@@ -5,11 +5,16 @@ Serves both the browser Studio UI and lightweight Kindle endpoints on port 8787.
 
 from __future__ import annotations
 
+import asyncio
 import os
+import re
+import subprocess
 import time
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
+
+import httpx
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
@@ -23,6 +28,7 @@ from kindle_desk_hub.e_ink_renderer import (
     render_leaderboard_frame,
     render_placeholder_frame,
     render_spotify_lyrics_frame,
+    render_table_clock_frame,
 )
 from kindle_desk_hub.kindle_push_client import push_png_to_kindle, set_kindle_frontlight
 from kindle_desk_hub.leaderboard_engine import LeaderboardService
@@ -100,6 +106,61 @@ class KindleTargetRequest(BaseModel):
     brightness_level: int | None = Field(default=None, ge=0, le=24)
 
 
+def extract_client_ip(request: Request) -> str:
+    """Resolve remote client IP from FastAPI request object."""
+    if request.client and request.client.host:
+        return str(request.client.host)
+    return ""
+
+
+def _read_arp_neighbors(lan_ip: str) -> list[str]:
+    """Read local ARP cache neighbors excluding broadcast, multicast, and host IP."""
+    neighbors: list[str] = []
+    try:
+        arp_output = subprocess.check_output(["arp", "-a"], text=True, timeout=3)
+    except Exception:
+        return neighbors
+
+    for found_ip in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", arp_output):
+        if found_ip == lan_ip or found_ip.startswith(("127.", "224.", "239.", "255.")):
+            continue
+        if found_ip not in neighbors:
+            neighbors.append(found_ip)
+    return neighbors
+
+
+async def discover_kindle_receiver_on_lan(port: int, lan_ip: str) -> str:
+    """Probe ARP neighbors and the active /24 subnet for an open Kindle :8080 receiver."""
+    # Step 1: Collect candidate IPv4 hosts from ARP cache plus the active /24 subnet.
+    candidates = _read_arp_neighbors(lan_ip)
+    ip_parts = lan_ip.split(".")
+    if len(ip_parts) == 4:
+        prefix = ".".join(ip_parts[:3])
+        for octet in range(1, 255):
+            candidate = f"{prefix}.{octet}"
+            if candidate != lan_ip and candidate not in candidates:
+                candidates.append(candidate)
+
+    # Step 2: Concurrently probe /health on candidate hosts with a tight 350ms timeout.
+    semaphore = asyncio.Semaphore(48)
+
+    async def probe_host(client: httpx.AsyncClient, host_ip: str) -> str | None:
+        async with semaphore:
+            try:
+                resp = await client.get(f"http://{host_ip}:{port}/health", timeout=0.35)
+                return host_ip if (resp.status_code == 200 and "ok" in resp.text) else None
+            except Exception:
+                return None
+
+    async with httpx.AsyncClient() as async_client:
+        results = await asyncio.gather(*(probe_host(async_client, ip_addr) for ip_addr in candidates))
+
+    for matched_ip in results:
+        if matched_ip:
+            return matched_ip
+    return ""
+
+
 def sanitize_filename(raw_name: str) -> str:
     """Strip directory traversal components and ensure a safe local filename."""
     safe_name = Path(raw_name).name.strip()
@@ -156,15 +217,16 @@ class HubFrameCoordinator:
         runtime_state = self._state_store.snapshot()
         lan_url = f"http://{detect_local_lan_ip()}:{self._settings.port}"
 
-        # Step 1: Dispatch to the selected mode renderer cleanly.
-        if runtime_state.active_mode == "spotify":
-            frame, details = self._render_spotify_mode(runtime_state)
-        elif runtime_state.active_mode == "leaderboard":
-            frame, details = self._render_leaderboard_mode(runtime_state)
-        elif runtime_state.active_mode == "png":
-            frame, details = self._render_png_mode(runtime_state, lan_url)
-        else:
-            frame, details = self._render_pdf_mode(runtime_state, lan_url)
+        # Step 1: Dispatch cleanly via table lookup to keep nesting shallow.
+        renderers = {
+            "spotify": lambda: self._render_spotify_mode(runtime_state),
+            "clock": lambda: self._render_clock_mode(runtime_state),
+            "leaderboard": lambda: self._render_leaderboard_mode(runtime_state),
+            "png": lambda: self._render_png_mode(runtime_state, lan_url),
+            "pdf": lambda: self._render_pdf_mode(runtime_state, lan_url),
+        }
+        renderer_fn = renderers.get(runtime_state.active_mode, renderers["pdf"])
+        frame, details = renderer_fn()
 
         # Step 2: Fold mode-switch/refresh nonce into the content hash so full flashes fire reliably.
         combined_hash = f"{frame.content_hash}-{runtime_state.force_full_refresh_nonce}"
@@ -210,6 +272,22 @@ class HubFrameCoordinator:
             "is_playing": snapshot.is_playing,
         }
         return rendered, details
+
+    def _render_clock_mode(self, runtime_state: RuntimeState) -> tuple[RenderedFrame, dict[str, object]]:
+        """Render standalone desk table clock with optional live track ticker."""
+        now_playing_text = ""
+        if runtime_state.spotify_access_token or runtime_state.spotify_refresh_token or runtime_state.spotify_demo_mode:
+            snapshot = self._spotify_service.get_live_snapshot()
+            if snapshot.is_playing and snapshot.track_title:
+                now_playing_text = f"Playing: {snapshot.track_title} - {snapshot.artist_name}"
+        rendered = render_table_clock_frame(
+            now_playing_summary=now_playing_text,
+            screen_width=self._settings.screen_width,
+            screen_height=self._settings.screen_height,
+            orientation=runtime_state.display_orientation,
+            clock_24h=runtime_state.clock_24h,
+        )
+        return rendered, {"clock_24h": runtime_state.clock_24h, "ticker": now_playing_text}
 
     def _render_leaderboard_mode(self, runtime_state: RuntimeState) -> tuple[RenderedFrame, dict[str, object]]:
         """Render live leaderboard table snapshot."""
@@ -418,6 +496,15 @@ def create_app(
             "nonce": updated.force_full_refresh_nonce,
         }
 
+    @app.post("/api/orientation/toggle")
+    def toggle_orientation() -> dict[str, object]:
+        """Cycle between portrait and landscape_right cleanly from a 1-tap Kindle button."""
+        current = state_store.snapshot().display_orientation
+        next_orient: DisplayOrientation = "landscape_right" if current == "portrait" else "portrait"
+        updated = state_store.update(display_orientation=next_orient)
+        state_store.request_full_refresh()
+        return {"display_orientation": updated.display_orientation, "nonce": updated.force_full_refresh_nonce}
+
     @app.post("/api/kindle/refresh")
     def trigger_full_refresh() -> dict[str, int]:
         """Force the next Kindle poll to run a full ghosting-clearing e-ink flash."""
@@ -427,7 +514,7 @@ def create_app(
     @app.get("/api/kindle/meta")
     def get_kindle_frame_metadata(request: Request) -> dict[str, object]:
         """JSON metadata consumed by monitoring tools and Studio live preview."""
-        state_store.record_kindle_poll(request.headers.get("user-agent", "unknown"))
+        state_store.record_kindle_poll(request.headers.get("user-agent", "unknown"), client_ip=extract_client_ip(request))
         rendered_frame, details = coordinator.render_active_frame()
         runtime_state = state_store.snapshot()
         return {
@@ -446,7 +533,7 @@ def create_app(
     @app.get("/api/kindle/meta.txt", response_class=PlainTextResponse)
     def get_kindle_frame_metadata_text(request: Request) -> PlainTextResponse:
         """Pipe-delimited metadata endpoint parsed cleanly by POSIX /bin/sh on Kindle."""
-        state_store.record_kindle_poll(request.headers.get("user-agent", "kindle-shell"))
+        state_store.record_kindle_poll(request.headers.get("user-agent", "kindle-shell"), client_ip=extract_client_ip(request))
         rendered_frame, _ = coordinator.render_active_frame()
         runtime_state = state_store.snapshot()
         flag_int = 1 if rendered_frame.full_refresh_recommended else 0
@@ -456,7 +543,7 @@ def create_app(
     @app.get("/api/kindle/frame.png")
     def get_kindle_frame_png(request: Request) -> Response:
         """Return the 1072x1448 grayscale PNG rendered for the Kindle PW3 framebuffer."""
-        state_store.record_kindle_poll(request.headers.get("user-agent", "kindle-frame"))
+        state_store.record_kindle_poll(request.headers.get("user-agent", "kindle-frame"), client_ip=extract_client_ip(request))
         rendered_frame, _ = coordinator.render_active_frame()
         return Response(
             content=rendered_frame.png_bytes,
@@ -774,6 +861,34 @@ def create_app(
             "kindle_ip": updated.kindle_device_ip,
             "kindle_port": updated.kindle_push_port,
             "brightness_message": brightness_msg,
+        }
+
+    @app.post("/api/kindle/register")
+    def register_kindle_receiver(request: Request, port: int = Query(default=8080, ge=1, le=65535), ip: str = Query(default="")) -> dict[str, object]:
+        """Auto-register the Kindle's Wi-Fi IP and port when launched on the device."""
+        detected_ip = ip.strip() or extract_client_ip(request)
+        if detected_ip in ("127.0.0.1", "::1", "localhost"):
+            detected_ip = ""
+        updated = state_store.update(
+            kindle_device_ip=detected_ip or state_store.snapshot().kindle_device_ip,
+            kindle_push_port=port,
+            last_kindle_poll_epoch=time.time(),
+        )
+        return {"kindle_ip": updated.kindle_device_ip, "kindle_port": updated.kindle_push_port}
+
+    @app.post("/api/kindle/discover")
+    async def auto_discover_kindle() -> dict[str, object]:
+        """Scan local LAN subnet for a running Kindle Wireless Receiver on port 8080."""
+        runtime_state = state_store.snapshot()
+        lan_ip = detect_local_lan_ip()
+        found_ip = await discover_kindle_receiver_on_lan(port=runtime_state.kindle_push_port, lan_ip=lan_ip)
+        if found_ip:
+            state_store.update(kindle_device_ip=found_ip)
+            return {"found": True, "kindle_ip": found_ip, "message": f"Found Kindle receiver at {found_ip}:{runtime_state.kindle_push_port}"}
+        return {
+            "found": False,
+            "kindle_ip": runtime_state.kindle_device_ip,
+            "message": "No open :8080 receiver found on LAN yet. Tap 'Wireless Receiver :8080' on Kindle first.",
         }
 
     @app.post("/api/kindle/push-now")

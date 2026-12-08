@@ -43,11 +43,18 @@ If you saw older guides mentioning **Hotfix**, **MRPI**, **KUAL**, **renameotabi
 3. *(Optional)* Verify `desk_hub\config.sh` contains your PC's Wi-Fi IP (`SERVER_URL="http://<YOUR_PC_IP>:8787"`). It was auto-populated during staging, and you can edit it anytime with Notepad.
 4. Safely eject and unplug your Kindle.
 
-You will now see **four tappable books/icons** in your Kindle Library:
+You will now see **11 tappable 1-click books/icons** directly inside your Kindle Library:
 
 | Kindle Library Item | What It Does |
 | :--- | :--- |
-| **Kindle Desk Hub** | Connects wirelessly to your PC server (`:8787`) and renders **Spotify Live Lyrics**, **Leaderboards**, **Hosted PNGs**, or **PC PDF Pages** at 300 PPI (`1072 x 1448`) with smart delta-hash refreshing. |
+| **Spotify Lyrics** | Switches the PC to Spotify mode and streams live synced lyrics + wall clock. |
+| **Table Clock** | Shows the oversized desk Table Clock (syncs with PC online, or runs standalone offline on Kindle). |
+| **Desk Lamp** | 100% standalone pure white screen + 24/24 frontlight (zero PC needed). |
+| **Leaderboard** | Switches directly to your Leaderboard Showcase. |
+| **Hosted PNGs** | Displays your uploaded PNG images or auto-slideshow. |
+| **PC PDF Stream** | Displays the active PDF page from your PC wirelessly. |
+| **Toggle Landscape** | 1-tap toggle between Portrait and Landscape (USB Right) right from your Kindle. |
+| **Kindle Desk Hub** | Resumes whatever mode is currently selected in the PC Studio. |
 | **Wireless Receiver :8080** | Opens TCP port **8080** on the Kindle itself and listens with LuaJIT + FBInk so your PC can push raw PNGs and frontlight levels straight to `http://<KINDLE_IP>:8080`. |
 | **KOReader** | Launches the `kindlepw2` (`<= 5.16.2.1.1`) build of **KOReader** for PDFs, EPUBs, margin cropping, contrast boost, and wireless OPDS downloads from your PC. |
 | **Kindle SSH (:2222)** | Starts/stops Dropbear SSH on port `2222` for wireless terminal access. |
