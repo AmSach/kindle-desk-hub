@@ -951,8 +951,8 @@ def create_app(
         sp_web_exp = 0
         if runtime_state.spotify_sp_dc_cookie:
             try:
-                sp_web_token, sp_client_token = spotify_service._ensure_sp_dc_web_tokens(runtime_state.spotify_sp_dc_cookie)
-                sp_web_exp = int(spotify_service._web_token_expires_at or 0)
+                sp_web_token, sp_client_token = resolved_spotify._ensure_sp_dc_web_tokens(runtime_state.spotify_sp_dc_cookie)
+                sp_web_exp = int(resolved_spotify._web_token_expires_at or 0)
             except Exception:
                 sp_web_token, sp_client_token, sp_web_exp = "", "", 0
 
