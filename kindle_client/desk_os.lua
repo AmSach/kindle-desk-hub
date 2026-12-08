@@ -170,18 +170,42 @@ local function read_wifi_ip()
     return v
 end
 
+local function read_default_gateway()
+    local h = io.popen("ip route 2>/dev/null | sed -n 's/^default via \\([0-9.]*\\).*/\\1/p' | head -n 1")
+    if not h then return "" end
+    local v = (h:read("*l") or ""):gsub("%s+", "")
+    h:close()
+    return v
+end
+
 -- =========================================================================
--- NETWORK HELPERS (FAST TCP PROBE + DIRECT SPOTIFY / LRCLIB / GITHUB)
+-- NETWORK HELPERS (FAST TCP PROBE + AUTO-DISCOVER + SPOTIFY / LRCLIB)
 -- =========================================================================
 
-local function fast_tcp_ping(timeout_sec)
-    if not SERVER_HOST or SERVER_HOST == "" then return false end
+local function try_tcp_connect(host, port, timeout_sec)
+    if not host or host == "" then return false end
     local tcp = socket.tcp()
     if not tcp then return false end
-    tcp:settimeout(timeout_sec or 0.3)
-    local ok = tcp:connect(SERVER_HOST, SERVER_PORT)
+    tcp:settimeout(timeout_sec or 0.25)
+    local ok = tcp:connect(host, port)
     pcall(function() tcp:close() end)
     return ok == 1
+end
+
+local function fast_tcp_ping(timeout_sec)
+    local t = timeout_sec or 0.25
+    if try_tcp_connect(SERVER_HOST, SERVER_PORT, t) then
+        return true
+    end
+    local gw = read_default_gateway()
+    for _, cand in ipairs({ "192.168.137.1", gw }) do
+        if cand ~= "" and cand ~= SERVER_HOST and try_tcp_connect(cand, SERVER_PORT, t) then
+            SERVER_HOST = cand
+            SERVER_URL = string.format("http://%s:%d", SERVER_HOST, SERVER_PORT)
+            return true
+        end
+    end
+    return false
 end
 
 local function http_fetch(req_url, method, headers, body, timeout_sec)
