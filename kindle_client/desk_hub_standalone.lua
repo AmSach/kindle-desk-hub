@@ -348,17 +348,17 @@ local function render_standalone_spotify_screen(track_title, artist_name, album_
     fbink_clear(false)
     local time_now = os.date("%I:%M %p"):gsub("^0", "")
     local bat = read_battery_pct()
-    local top_status = string.format("%s   |   %s   |   BAT %s", source_tag, time_now, bat ~= "" and bat or "--")
+    local top_status = string.format("%s  |  %s  |  BAT %s", source_tag, time_now, bat ~= "" and bat or "--")
 
     -- Top banner
-    fbink_print_ttf(top_status, "mono", 22, 34, 0, 56, 56, true)
-    -- Track Header centered cleanly
-    fbink_print_ttf(track_title, "bold", 42, 118, 0, 56, 56, false)
+    fbink_print_ttf(top_status, "mono", 27, 26, 0, 32, 32, true)
+    -- Track Header centered cleanly and generously sized for 6-inch screen
+    fbink_print_ttf(track_title, "bold", 50, 108, 0, 36, 36, false)
     local sub = artist_name
     if album_name and album_name ~= "" then
         sub = artist_name .. "  -  " .. album_name
     end
-    fbink_print_ttf(sub, "italic", 27, 210, 0, 64, 64, false)
+    fbink_print_ttf(sub, "italic", 34, 206, 0, 40, 40, false)
 
     local remaining_ms = math.max(0, (duration_ms or 0) - (progress_ms or 0))
     local page_size = 5
@@ -366,7 +366,7 @@ local function render_standalone_spotify_screen(track_title, artist_name, album_
     local page_idx = math.floor((active_idx - 1) / page_size)
     local total_pages = math.max(1, math.ceil(#cues / page_size))
     local meta_strip = string.format(
-        "%s  /  -%s  (%s)   |   PAGE %d/%d   |   CUE %d/%d",
+        "%s / -%s (%s)  |  PAGE %d/%d  |  CUE %d/%d",
         format_mm_ss(progress_ms),
         format_mm_ss(remaining_ms),
         format_mm_ss(duration_ms),
@@ -375,32 +375,32 @@ local function render_standalone_spotify_screen(track_title, artist_name, album_
         active_idx,
         total_cues
     )
-    fbink_print_ttf(meta_strip, "mono", 20, 274, 0, 56, 56, false)
+    fbink_print_ttf(meta_strip, "mono", 25, 276, 0, 32, 32, false)
 
-    -- Centered Vertical & Horizontal Lyrics Stage (y = 370 .. 1230)
+    -- Centered Vertical & Horizontal Lyrics Stage (y = 360 .. 1270)
     if #cues == 0 then
-        fbink_print_ttf("No synced lyrics found for this track.", "italic", 32, 660, 0, 72, 72, false)
+        fbink_print_ttf("No synced lyrics found for this track.", "italic", 40, 680, 0, 48, 48, false)
     else
         local block_start = (page_idx * page_size) + 1
         local block_end = math.min(#cues, block_start + page_size - 1)
         local count = (block_end - block_start) + 1
-        local row_pitch = 134
+        local row_pitch = 160
         local total_block_h = count * row_pitch
-        local stage_top = 370
-        local stage_h = 840
-        local y_cursor = stage_top + math.max(16, math.floor((stage_h - total_block_h) / 2))
+        local stage_top = 360
+        local stage_h = 890
+        local y_cursor = stage_top + math.max(12, math.floor((stage_h - total_block_h) / 2))
 
         for idx = block_start, block_end do
             local cue = cues[idx]
             local is_active = (idx == active_idx)
-            local px = is_active and 36 or 30
+            local px = is_active and 46 or 38
             local style = is_active and "bold" or ((idx < active_idx) and "italic" or "regular")
-            fbink_print_ttf(cue.text, style, px, y_cursor, 0, 68, 68, is_active)
+            fbink_print_ttf(cue.text, style, px, y_cursor, 0, 44, 44, is_active)
             y_cursor = y_cursor + row_pitch
         end
     end
 
-    fbink_print_ttf("[ TAP SCREEN ANYWHERE TO EXIT TO LIBRARY ]", "mono", 20, 1345, 0, 56, 56, false)
+    fbink_print_ttf("[ TAP SCREEN ANYWHERE TO EXIT ]", "mono", 25, 1345, 0, 32, 32, false)
 end
 
 -- =========================================================================
@@ -414,20 +414,20 @@ local function render_waiting_or_setup_card(headline, details_line_1, details_li
     local bat = read_battery_pct()
     local ip = read_wifi_ip()
 
-    fbink_print_ttf(clock_str, "bold", 120, 220, 0, 48, 48, false)
-    fbink_print_ttf(date_str, "italic", 34, 420, 0, 60, 60, false)
-    fbink_print_ttf(headline, "bold", 34, 580, 0, 64, 64, true)
-    fbink_print_ttf(details_line_1, "regular", 26, 700, 0, 68, 68, false)
-    fbink_print_ttf(details_line_2, "regular", 26, 840, 0, 68, 68, false)
+    fbink_print_ttf(clock_str, "bold", 145, 175, 0, 32, 32, false)
+    fbink_print_ttf(date_str, "italic", 42, 400, 0, 40, 40, false)
+    fbink_print_ttf(headline, "bold", 42, 540, 0, 44, 44, true)
+    fbink_print_ttf(details_line_1, "regular", 34, 690, 0, 48, 48, false)
+    fbink_print_ttf(details_line_2, "regular", 34, 860, 0, 48, 48, false)
 
     local telemetry = string.format(
-        "Kindle Wi-Fi: %s   |   Battery: %s   |   PC URL: %s",
+        "Wi-Fi: %s  |  Bat: %s  |  %s",
         ip ~= "" and ip or "Offline",
         bat ~= "" and bat or "--",
         SERVER_URL
     )
-    fbink_print_ttf(telemetry, "mono", 19, 1230, 0, 48, 48, false)
-    fbink_print_ttf("[ TAP ANYWHERE ON SCREEN TO EXIT TO LIBRARY ]", "mono", 22, 1340, 0, 48, 48, false)
+    fbink_print_ttf(telemetry, "mono", 24, 1210, 0, 32, 32, false)
+    fbink_print_ttf("[ TAP ANYWHERE ON SCREEN TO EXIT ]", "mono", 26, 1335, 0, 32, 32, false)
 end
 
 local function run_pc_pull_iteration(last_hash, partial_updates)
@@ -504,17 +504,17 @@ local function run_clock_mode()
                 fbink_clear(last_minute == "")
                 local bat = read_battery_pct()
                 local ip = read_wifi_ip()
-                fbink_print_ttf("TABLE CLOCK  |  " .. now_ampm .. "  |  STANDALONE", "mono", 22, 42, 0, 56, 56, true)
-                fbink_print_ttf(now_hm, "bold", 210, 410, 0, 32, 32, false)
-                fbink_print_ttf(os.date("%A, %B %d, %Y"), "italic", 40, 740, 0, 48, 48, false)
+                fbink_print_ttf("TABLE CLOCK  |  " .. now_ampm .. "  |  STANDALONE", "mono", 27, 32, 0, 36, 36, true)
+                fbink_print_ttf(now_hm, "bold", 250, 380, 0, 20, 20, false)
+                fbink_print_ttf(os.date("%A, %B %d, %Y"), "italic", 48, 760, 0, 36, 36, false)
                 fbink_print_ttf(
-                    string.format("Battery %s   |   Wi-Fi %s   |   [ TAP SCREEN TO EXIT ]", bat ~= "" and bat or "--", ip ~= "" and ip or "Offline"),
+                    string.format("Battery %s  |  Wi-Fi %s  |  [ TAP TO EXIT ]", bat ~= "" and bat or "--", ip ~= "" and ip or "Offline"),
                     "mono",
-                    20,
-                    1340,
+                    25,
+                    1338,
                     0,
-                    48,
-                    48,
+                    32,
+                    32,
                     false
                 )
                 last_minute = now_hm
@@ -553,17 +553,17 @@ local function run_leaderboard_mode()
                     local ok, data = pcall(json.decode, body)
                     if ok and data and type(data.items) == "table" and #data.items > 0 then
                         fbink_clear(true)
-                        fbink_print_ttf("GITHUB TOP E-INK REPOS (STANDALONE WI-FI)", "mono", 22, 36, 0, 52, 52, true)
-                        local y_pos = 140
+                        fbink_print_ttf("GITHUB TOP E-INK (STANDALONE WI-FI)", "mono", 27, 28, 0, 32, 32, true)
+                        local y_pos = 132
                         for idx, repo in ipairs(data.items) do
                             if idx > 6 then break end
-                            local line_str = string.format("#%d  %s   (%s stars)", idx, tostring(repo.full_name or ""), tostring(repo.stargazers_count or 0))
-                            local desc_str = tostring(repo.description or ""):sub(1, 62)
-                            fbink_print_ttf(line_str, "bold", 28, y_pos, 0, 56, 56, idx == 1)
-                            fbink_print_ttf(desc_str, "italic", 21, y_pos + 68, 0, 64, 64, false)
-                            y_pos = y_pos + 175
+                            local line_str = string.format("#%d %s (%s)", idx, tostring(repo.full_name or ""), tostring(repo.stargazers_count or 0))
+                            local desc_str = tostring(repo.description or ""):sub(1, 48)
+                            fbink_print_ttf(line_str, "bold", 34, y_pos, 0, 36, 36, idx == 1)
+                            fbink_print_ttf(desc_str, "italic", 27, y_pos + 74, 0, 44, 44, false)
+                            y_pos = y_pos + 188
                         end
-                        fbink_print_ttf("[ TAP ANYWHERE ON SCREEN TO EXIT TO LIBRARY ]", "mono", 20, 1345, 0, 52, 52, false)
+                        fbink_print_ttf("[ TAP ANYWHERE TO EXIT ]", "mono", 25, 1342, 0, 32, 32, false)
                         standalone_drawn_at = now_sec
                     else
                         render_waiting_or_setup_card(
