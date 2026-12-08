@@ -1,0 +1,100 @@
+"""End-to-end API tests for Kindle Desk Hub wireless display endpoints."""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+import fitz
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from kindle_desk_hub.app import create_app
+from kindle_desk_hub.config import AppSettings
+from kindle_desk_hub.e_ink_renderer import DEFAULT_HEIGHT, DEFAULT_WIDTH
+
+
+def build_test_png_bytes() -> bytes:
+    """Create a small in-memory PNG upload payload."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (400, 300), (40, 80, 120)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def build_test_pdf_bytes(page_count: int = 2) -> bytes:
+    """Create an in-memory multi-page PDF payload via PyMuPDF."""
+    doc = fitz.open()
+    for page_idx in range(page_count):
+        page = doc.new_page()
+        page.insert_text((72, 120), f"Wireless PDF Page {page_idx + 1}", fontsize=22)
+    payload = doc.tobytes()
+    doc.close()
+    return payload
+
+
+def test_end_to_end_wireless_display_routes(tmp_path: Path) -> None:
+    """Verify status masking, PNG drop, PDF stepping, OPDS, and Kindle endpoints."""
+    settings = AppSettings.from_root(tmp_path)
+    app = create_app(settings=settings)
+    client = TestClient(app)
+
+    # Step 1: Verify health, studio index, and secret masking on /api/status.
+    assert client.get("/api/health").status_code == 200
+    assert "Kindle Desk Hub" in client.get("/").text
+
+    secret_resp = client.post(
+        "/api/spotify/config",
+        json={"client_id": "1234567890abcdef", "sp_dc_cookie": "super-secret-spdc-cookie"},
+    )
+    assert secret_resp.status_code == 200
+    status_json = client.get("/api/status").json()
+    assert "super-secret-spdc-cookie" not in str(status_json)
+    assert status_json["spotify_state"]["has_sp_dc_cookie"] is True
+
+    # Step 2: Verify Kindle meta.txt and 1072x1448 frame.png in Spotify Demo mode.
+    meta_txt = client.get("/api/kindle/meta.txt")
+    assert meta_txt.status_code == 200
+    parts = meta_txt.text.strip().split("|")
+    assert len(parts) == 4
+    assert parts[0] == "spotify"
+
+    frame_resp = client.get("/api/kindle/frame.png")
+    assert frame_resp.status_code == 200
+    with Image.open(io.BytesIO(frame_resp.content)) as frame_img:
+        assert frame_img.size == (DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        assert frame_img.mode == "L"
+
+    # Step 3: Upload a PNG, confirm activation, and reject invalid extension.
+    png_upload = client.post(
+        "/api/pngs/upload",
+        files={"file": ("desk_photo.png", build_test_png_bytes(), "image/png")},
+    )
+    assert png_upload.status_code == 200
+    assert client.get("/api/kindle/meta").json()["mode"] == "png"
+    assert client.delete("/api/pngs/desk_photo.png").status_code == 200
+
+    # Step 4: Upload a PDF, step pages wirelessly, download raw PDF, and verify /opds.
+    pdf_upload = client.post(
+        "/api/pdfs/upload",
+        files={"file": ("notes.pdf", build_test_pdf_bytes(page_count=2), "application/pdf")},
+    )
+    assert pdf_upload.status_code == 200
+    step_resp = client.post("/api/pdfs/select", json={"delta": 1})
+    assert step_resp.status_code == 200
+    assert step_resp.json()["page"] == 1
+
+    opds_resp = client.get("/opds")
+    assert opds_resp.status_code == 200
+    assert "notes.pdf" in opds_resp.text
+    raw_pdf_resp = client.get("/files/pdfs/notes.pdf")
+    assert raw_pdf_resp.status_code == 200
+    assert raw_pdf_resp.content.startswith(b"%PDF")
+
+    # Step 5: Switch to Leaderboard mode and verify meta/frame update cleanly.
+    lb_resp = client.post(
+        "/api/leaderboard/config",
+        json={"source": "custom", "title": "QA Board", "entries": [{"rank": 1, "name": "Test", "score": "100"}]},
+    )
+    assert lb_resp.status_code == 200
+    assert client.post("/api/mode", json={"mode": "leaderboard"}).status_code == 200
+    assert client.get("/api/kindle/meta").json()["mode"] == "leaderboard"

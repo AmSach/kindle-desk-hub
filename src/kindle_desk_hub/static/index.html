@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kindle Desk Hub - PW3 Wireless Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="ambient-glow" aria-hidden="true"></div>
+
+  <header class="island-nav-wrap">
+    <nav class="island-nav" aria-label="Primary studio navigation">
+      <div class="brand-cluster">
+        <span id="liveDot" class="status-dot idle" title="Kindle polling status"></span>
+        <span class="brand-title">Kindle Desk Hub</span>
+        <span class="badge-mono">PW3 5.16.2.1.1</span>
+      </div>
+
+      <div class="mode-pills" role="tablist" aria-label="Display mode">
+        <button class="mode-pill active" data-mode="spotify" type="button">Spotify Lyrics</button>
+        <button class="mode-pill" data-mode="leaderboard" type="button">Leaderboard</button>
+        <button class="mode-pill" data-mode="png" type="button">Hosted PNGs</button>
+        <button class="mode-pill" data-mode="pdf" type="button">PDF Streamer</button>
+      </div>
+
+      <div class="nav-actions">
+        <button id="refreshFlashBtn" class="btn-ghost" type="button" title="Trigger full black-flash wipe on next frame">
+          Flash Clear
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main class="studio-shell">
+    <section class="controls-column">
+      <article class="bento-card hero-strip">
+        <div class="hero-copy">
+          <div class="eyebrow-row">
+            <span class="eyebrow">WIRELESS E-INK ENGINE</span>
+            <span id="kindleConnLabel" class="conn-pill">Waiting for Kindle poll</span>
+          </div>
+          <h1>Control your Paperwhite from one local studio.</h1>
+          <p class="muted">
+            Serves 1072 x 1448 monochrome frames over Wi-Fi, hosts PDFs via OPDS for KOReader, and pushes live frames directly to port 8080.
+          </p>
+        </div>
+
+        <div class="url-grid">
+          <div class="url-chip">
+            <span class="chip-label">LAN Display Server</span>
+            <code id="lanBaseUrl">http://127.0.0.1:8787</code>
+          </div>
+          <div class="url-chip">
+            <span class="chip-label">KOReader OPDS Catalog</span>
+            <code id="opdsUrl">http://127.0.0.1:8787/opds</code>
+          </div>
+        </div>
+      </article>
+
+      <article id="panel-spotify" class="bento-card mode-panel active">
+        <div class="card-head">
+          <div>
+            <h2>Spotify Realtime Lyrics</h2>
+            <p class="muted">Tracks live playback with your Spotify token, fetches synced lyrics via optional sp_dc cookie or open LRCLIB fallback.</p>
+          </div>
+          <label class="toggle-wrap">
+            <input id="spotifyDemoToggle" type="checkbox" />
+            <span>Demo Preview</span>
+          </label>
+        </div>
+
+        <div id="nowPlayingBox" class="now-playing-card">
+          <div class="np-meta">
+            <span id="npSourceBadge" class="badge-mono">DEMO</span>
+            <strong id="npTitle">Waiting for track...</strong>
+            <span id="npArtist" class="muted">Connect Spotify credentials below</span>
+          </div>
+          <div class="np-active-lyric" id="npActiveLyric">Lyrics appear here in real time</div>
+        </div>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>Spotify Access Token (quick paste)</span>
+            <input id="spotifyAccessToken" type="password" placeholder="BQ... (optional if using OAuth below)" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>sp_dc Cookie (optional for exact Spotify lyrics)</span>
+            <input id="spotifySpDc" type="password" placeholder="AQA... (falls back to LRCLIB if empty)" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>Spotify Client ID (for auto-refresh OAuth)</span>
+            <input id="spotifyClientId" type="text" placeholder="32-char Spotify app client id" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>Spotify Client Secret</span>
+            <input id="spotifyClientSecret" type="password" placeholder="Spotify app client secret" autocomplete="off" />
+          </label>
+        </div>
+
+        <div class="action-row">
+          <button id="saveSpotifyBtn" class="btn-primary" type="button">Save Spotify Settings</button>
+          <a id="spotifyOAuthLink" class="btn-secondary" href="/api/spotify/login">Connect via Spotify OAuth</a>
+          <span class="hint-mono" id="spotifyRedirectHint">Redirect URI: http://127.0.0.1:8787/api/spotify/callback</span>
+        </div>
+      </article>
+
+      <article id="panel-leaderboard" class="bento-card mode-panel">
+        <div class="card-head">
+          <div>
+            <h2>Leaderboard Showcase</h2>
+            <p class="muted">Display custom team/coding boards, live GitHub star rankings, or any external JSON feed on 300 PPI e-ink.</p>
+          </div>
+          <button id="activateLeaderboardBtn" class="btn-secondary" type="button">Show on Kindle</button>
+        </div>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>Data Source</span>
+            <select id="lbSource">
+              <option value="custom">Custom Local Entries</option>
+              <option value="github">Live GitHub Repository Stars</option>
+              <option value="json_url">External HTTP JSON Feed</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Board Title</span>
+            <input id="lbTitle" type="text" placeholder="Desk Sprint Leaderboard" />
+          </label>
+          <label class="field">
+            <span>Subtitle</span>
+            <input id="lbSubtitle" type="text" placeholder="Updated live via Kindle Desk Hub" />
+          </label>
+          <label class="field" id="lbGithubField">
+            <span>GitHub Search Query</span>
+            <input id="lbGithubQuery" type="text" placeholder="topic:e-ink" />
+          </label>
+          <label class="field hidden" id="lbJsonUrlField">
+            <span>External JSON URL</span>
+            <input id="lbJsonUrl" type="url" placeholder="https://example.com/leaderboard.json" />
+          </label>
+        </div>
+
+        <label class="field full-span" id="lbEntriesField">
+          <span>Custom Entries JSON Array (rank, name, score, delta, subtitle)</span>
+          <textarea id="lbEntriesJson" rows="6" spellcheck="false"></textarea>
+        </label>
+
+        <div class="action-row">
+          <button id="saveLeaderboardBtn" class="btn-primary" type="button">Save &amp; Render Leaderboard</button>
+        </div>
+      </article>
+
+      <article id="panel-png" class="bento-card mode-panel">
+        <div class="card-head">
+          <div>
+            <h2>Hosted PNG &amp; Image Gallery</h2>
+            <p class="muted">Drop PNG, JPG, or WebP files. Auto-converted to 1072 x 1448 grayscale with optional Floyd-Steinberg dithering.</p>
+          </div>
+          <button id="activatePngBtn" class="btn-secondary" type="button">Show on Kindle</button>
+        </div>
+
+        <div id="pngDropzone" class="dropzone" tabindex="0">
+          <input id="pngFileInput" type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.gif" hidden />
+          <strong>Drop an image here or click to upload</strong>
+          <span class="muted">Saved to data/hosted_pngs/ and rendered straight to PW3 dimensions</span>
+        </div>
+
+        <div class="inline-options">
+          <label class="field compact">
+            <span>Fit Mode</span>
+            <select id="pngFitMode">
+              <option value="contain">Contain (Letterbox White)</option>
+              <option value="cover">Cover (Fill Screen)</option>
+            </select>
+          </label>
+          <label class="toggle-wrap">
+            <input id="pngDitherToggle" type="checkbox" checked />
+            <span>16-Shade E-Ink Dither</span>
+          </label>
+          <label class="toggle-wrap">
+            <input id="pngSlideshowToggle" type="checkbox" />
+            <span>Auto-Cycle Slideshow</span>
+          </label>
+          <label class="field compact">
+            <span>Interval (sec)</span>
+            <input id="pngSlideSeconds" type="number" min="5" max="3600" value="30" />
+          </label>
+        </div>
+
+        <div id="pngGalleryList" class="asset-grid"></div>
+      </article>
+
+      <article id="panel-pdf" class="bento-card mode-panel">
+        <div class="card-head">
+          <div>
+            <h2>PC PDF Streamer &amp; KOReader OPDS</h2>
+            <p class="muted">Stream pages wirelessly to the Kindle screen, or open /opds in KOReader to download the full PDF onto your Kindle.</p>
+          </div>
+          <button id="activatePdfBtn" class="btn-secondary" type="button">Show on Kindle</button>
+        </div>
+
+        <div id="pdfDropzone" class="dropzone" tabindex="0">
+          <input id="pdfFileInput" type="file" accept=".pdf,application/pdf" hidden />
+          <strong>Drop a PDF from your PC or click to upload</strong>
+          <span class="muted">Available both for live page streaming and KOReader OPDS download</span>
+        </div>
+
+        <div class="pdf-transport">
+          <button id="pdfPrevBtn" class="btn-secondary" type="button">Prev Page</button>
+          <div class="pdf-page-pill">
+            <span id="pdfActiveName">No PDF selected</span>
+            <strong id="pdfPageCounter">Page 0 / 0</strong>
+          </div>
+          <button id="pdfNextBtn" class="btn-primary" type="button">Next Page</button>
+          <label class="field compact">
+            <span>Contrast</span>
+            <input id="pdfContrastInput" type="range" min="0.8" max="2.4" step="0.05" value="1.25" />
+          </label>
+        </div>
+
+        <div id="pdfLibraryList" class="pdf-list"></div>
+      </article>
+
+      <article class="bento-card">
+        <div class="card-head">
+          <div>
+            <h2>Direct Kindle Push Receiver (Port 8080)</h2>
+            <p class="muted">Optional direct push when running "Kindle Push Receiver (Port 8080)" on your Paperwhite over Wi-Fi.</p>
+          </div>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span>Kindle Wi-Fi IP Address</span>
+            <input id="kindleIpInput" type="text" placeholder="e.g. 10.10.33.142" />
+          </label>
+          <label class="field">
+            <span>Kindle Open Port</span>
+            <input id="kindlePortInput" type="number" min="1" max="65535" value="8080" />
+          </label>
+          <label class="field">
+            <span>PW3 Frontlight (0 to 24)</span>
+            <input id="kindleBrightnessInput" type="range" min="0" max="24" step="1" value="12" />
+          </label>
+        </div>
+        <div class="action-row">
+          <button id="saveKindleTargetBtn" class="btn-secondary" type="button">Save IP &amp; Apply Brightness</button>
+          <button id="pushNowBtn" class="btn-primary" type="button">Push Active Frame to Kindle :8080</button>
+          <span id="pushFeedback" class="hint-mono"></span>
+        </div>
+      </article>
+    </section>
+
+    <aside class="preview-column">
+      <div class="sticky-preview-card bento-card">
+        <div class="preview-head">
+          <div>
+            <span class="eyebrow">1:1 FRAMEBUFFER OUTPUT</span>
+            <h3>Kindle Paperwhite 3</h3>
+          </div>
+          <span id="previewModeTag" class="badge-mono">SPOTIFY</span>
+        </div>
+
+        <div class="kindle-bezel">
+          <div class="kindle-screen-wrap">
+            <img id="kindlePreviewImg" src="/api/kindle/frame.png" alt="Live 1072x1448 Kindle e-ink output preview" />
+          </div>
+          <div class="kindle-chin">kindle</div>
+        </div>
+
+        <div class="preview-telemetry">
+          <div class="tele-item">
+            <span class="chip-label">Resolution</span>
+            <code>1072 x 1448 (L)</code>
+          </div>
+          <div class="tele-item">
+            <span class="chip-label">Frame Hash</span>
+            <code id="previewHash">--------</code>
+          </div>
+          <div class="tele-item">
+            <span class="chip-label">Poll Interval</span>
+            <code id="previewPollMs">800 ms</code>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <div id="toastBanner" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

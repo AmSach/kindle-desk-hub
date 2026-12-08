@@ -1,0 +1,28 @@
+# Environment secrets and local credentials
+.env
+*.env.local
+
+# Downloaded third-party Kindle binaries and staging folders (reproducible via scripts/prepare_kindle_staging.py)
+kindle_downloads/
+kindle_staging/
+
+# Runtime user data (uploaded PDFs, PNGs, cached lyrics, OAuth tokens)
+data/
+!data/.gitkeep
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# IDE / OS noise
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

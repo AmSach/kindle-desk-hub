@@ -1,0 +1,545 @@
+"""Spotify Now Playing polling, OAuth refresh, and synced lyrics resolution.
+
+Supports official Spotify OAuth (with automatic refresh), pasted access tokens,
+optional sp_dc cookie retrieval, automatic LRCLIB fallback, and a live demo track.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlencode
+
+import httpx
+
+from kindle_desk_hub.state_store import RuntimeState, StateStore
+
+SPOTIFY_ACCOUNTS_BASE = "https://accounts.spotify.com"
+SPOTIFY_API_BASE = "https://api.spotify.com/v1"
+SPOTIFY_WEB_TOKEN_URL = "https://open.spotify.com/get_access_token?reason=transport&productType=web_player"
+SPOTIFY_COLOR_LYRICS_URL = "https://spclient.wg.spotify.com/color-lyrics/v2/track"
+LRCLIB_API_URL = "https://lrclib.net/api/get"
+
+LRC_LINE_PATTERN = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+
+
+@dataclass(frozen=True)
+class LyricCue:
+    """Single timestamped lyric line in milliseconds."""
+
+    start_ms: int
+    text: str
+
+
+@dataclass(frozen=True)
+class PlaybackSnapshot:
+    """Normalized live playback state returned to the renderer and web studio."""
+
+    track_id: str
+    track_title: str
+    artist_name: str
+    album_name: str
+    progress_ms: int
+    duration_ms: int
+    is_playing: bool
+    lyrics_source: str
+    cues: list[LyricCue]
+    active_index: int
+    status_notice: str = ""
+
+
+def parse_lrc_timestamps(raw_lrc: str) -> list[LyricCue]:
+    """Parse standard LRC timed lyrics into sorted LyricCue entries."""
+    # Step 1: Parse every timestamp bracket per line (handling multi-tag lines like [00:10.00][01:20.00]).
+    parsed_cues: list[LyricCue] = []
+    for raw_line in raw_lrc.splitlines():
+        matches = list(LRC_LINE_PATTERN.finditer(raw_line))
+        if not matches:
+            continue
+        last_match_end = matches[-1].end()
+        lyric_body = raw_line[last_match_end:].strip()
+        if not lyric_body:
+            lyric_body = "..."
+        for timestamp_match in matches:
+            minutes_value = int(timestamp_match.group(1))
+            seconds_value = int(timestamp_match.group(2))
+            fraction_raw = timestamp_match.group(3) or "0"
+            millis_value = int(fraction_raw.ljust(3, "0")[:3])
+            total_ms = (minutes_value * 60 * 1000) + (seconds_value * 1000) + millis_value
+            parsed_cues.append(LyricCue(start_ms=total_ms, text=lyric_body))
+
+    # Step 2: Sort chronologically so active index lookup is monotonic.
+    parsed_cues.sort(key=lambda cue_item: cue_item.start_ms)
+    return parsed_cues
+
+
+def find_active_lyric_index(cues: list[LyricCue], progress_ms: int) -> int:
+    """Return the index of the currently active lyric line at progress_ms."""
+    if not cues:
+        return -1
+
+    active_idx = 0
+    for candidate_idx, cue_item in enumerate(cues):
+        if cue_item.start_ms <= progress_ms + 250:
+            active_idx = candidate_idx
+        else:
+            break
+    return active_idx
+
+
+def build_spotify_authorize_url(client_id: str, redirect_uri: str, state_token: str = "kindle-desk-hub") -> str:
+    """Build Spotify OAuth authorize URL for playback read scopes."""
+    query_params = urlencode(
+        {
+            "client_id": client_id,
+            "response_type": "code",
+            "redirect_uri": redirect_uri,
+            "scope": "user-read-currently-playing user-read-playback-state",
+            "state": state_token,
+            "show_dialog": "true",
+        }
+    )
+    return f"{SPOTIFY_ACCOUNTS_BASE}/authorize?{query_params}"
+
+
+def exchange_authorization_code(
+    code: str,
+    client_id: str,
+    client_secret: str,
+    redirect_uri: str,
+    http_client: httpx.Client | None = None,
+) -> dict[str, object]:
+    """Exchange an OAuth authorization code for access and refresh tokens."""
+    # Step 1: Encode Basic Authorization header using client_id:client_secret.
+    raw_pair = f"{client_id}:{client_secret}".encode("utf-8")
+    basic_auth = base64.b64encode(raw_pair).decode("ascii")
+    headers = {"Authorization": f"Basic {basic_auth}"}
+    form_data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect_uri,
+    }
+
+    # Step 2: Submit form POST to Spotify accounts token endpoint.
+    if http_client is not None:
+        response = http_client.post(f"{SPOTIFY_ACCOUNTS_BASE}/api/token", headers=headers, data=form_data, timeout=10.0)
+        response.raise_for_status()
+        return dict(response.json())
+
+    with httpx.Client(timeout=10.0) as local_client:
+        response = local_client.post(f"{SPOTIFY_ACCOUNTS_BASE}/api/token", headers=headers, data=form_data)
+        response.raise_for_status()
+        return dict(response.json())
+
+
+def refresh_spotify_access_token(
+    refresh_token: str,
+    client_id: str,
+    client_secret: str,
+    http_client: httpx.Client | None = None,
+) -> dict[str, object]:
+    """Refresh an expired Spotify OAuth access token using the stored refresh_token."""
+    raw_pair = f"{client_id}:{client_secret}".encode("utf-8")
+    basic_auth = base64.b64encode(raw_pair).decode("ascii")
+    headers = {"Authorization": f"Basic {basic_auth}"}
+    form_data = {
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_token,
+    }
+
+    if http_client is not None:
+        response = http_client.post(f"{SPOTIFY_ACCOUNTS_BASE}/api/token", headers=headers, data=form_data, timeout=10.0)
+        response.raise_for_status()
+        return dict(response.json())
+
+    with httpx.Client(timeout=10.0) as local_client:
+        response = local_client.post(f"{SPOTIFY_ACCOUNTS_BASE}/api/token", headers=headers, data=form_data)
+        response.raise_for_status()
+        return dict(response.json())
+
+
+class SpotifyLyricsService:
+    """Coordinated Spotify playback poller and synced lyrics resolver with disk cache."""
+
+    def __init__(self, state_store: StateStore, cache_dir: Path, http_client: httpx.Client | None = None) -> None:
+        self._state_store = state_store
+        self._lyrics_cache_dir = cache_dir / "lyrics"
+        self._lyrics_cache_dir.mkdir(parents=True, exist_ok=True)
+        self._http_client = http_client
+        self._lock = threading.RLock()
+        self._last_poll_epoch: float = 0.0
+        self._last_snapshot: PlaybackSnapshot | None = None
+        self._last_playback_fetched_epoch: float = 0.0
+        self._memory_lyrics_cache: dict[str, tuple[str, list[LyricCue]]] = {}
+        self._web_token: str = ""
+        self._web_token_expires_at: float = 0.0
+        self._demo_started_epoch: float = time.time()
+
+    def _run_get(self, url: str, headers: dict[str, str] | None = None, params: dict[str, object] | None = None) -> httpx.Response:
+        """Execute an HTTP GET using injected test client or short-lived httpx.Client."""
+        if self._http_client is not None:
+            return self._http_client.get(url, headers=headers, params=params, timeout=10.0)
+        with httpx.Client(timeout=10.0) as local_client:
+            return local_client.get(url, headers=headers, params=params)
+
+    def get_demo_snapshot(self) -> PlaybackSnapshot:
+        """Generate a live looping demo track so users can test e-ink lyrics immediately."""
+        demo_cues = [
+            LyricCue(0, "Midnight ink glows softly on your desk"),
+            LyricCue(4000, "Three hundred pixels crisp without the glare"),
+            LyricCue(8500, "Every beat arrives over local Wi-Fi"),
+            LyricCue(13000, "Zero cloud accounts, zero noisy feeds"),
+            LyricCue(17500, "Partial refresh keeps the paper calm"),
+            LyricCue(22000, "Switch to leaderboards or drop a PDF"),
+            LyricCue(26500, "Built for Paperwhite 3 on 5.16.2.1.1"),
+        ]
+        demo_duration_ms = 32000
+        elapsed_ms = int(((time.time() - self._demo_started_epoch) * 1000) % demo_duration_ms)
+        active_index = find_active_lyric_index(demo_cues, elapsed_ms)
+        return PlaybackSnapshot(
+            track_id="demo-track-pw3",
+            track_title="Paperwhite Desk Session (Demo)",
+            artist_name="Kindle Desk Hub",
+            album_name="E-Ink Sync Preview",
+            progress_ms=elapsed_ms,
+            duration_ms=demo_duration_ms,
+            is_playing=True,
+            lyrics_source="DEMO",
+            cues=demo_cues,
+            active_index=active_index,
+            status_notice="Demo lyrics active. Paste Spotify OAuth token in Studio to switch live.",
+        )
+
+    def get_live_snapshot(self) -> PlaybackSnapshot:
+        """Return interpolated live Spotify playback + synced lyrics snapshot."""
+        runtime_state = self._state_store.snapshot()
+
+        # Step 1: Use demo playback explicitly when enabled or when no Spotify credentials exist.
+        has_oauth_creds = bool(runtime_state.spotify_access_token or runtime_state.spotify_refresh_token)
+        if runtime_state.spotify_demo_mode or not has_oauth_creds:
+            demo_snapshot = self.get_demo_snapshot()
+            if not has_oauth_creds and not runtime_state.spotify_demo_mode:
+                return PlaybackSnapshot(
+                    **{
+                        **demo_snapshot.__dict__,
+                        "status_notice": "No Spotify token set yet - showing Demo preview. Add token in Studio.",
+                    }
+                )
+            return demo_snapshot
+
+        # Step 2: Interpolate local progress_ms between 2.2s API polls to avoid rate limits.
+        with self._lock:
+            now_epoch = time.time()
+            if self._last_snapshot is not None and (now_epoch - self._last_poll_epoch) < 2.2:
+                cached = self._last_snapshot
+                if cached.is_playing:
+                    delta_ms = int((now_epoch - self._last_playback_fetched_epoch) * 1000)
+                    interpolated_ms = min(cached.duration_ms, cached.progress_ms + delta_ms)
+                    return PlaybackSnapshot(
+                        **{
+                            **cached.__dict__,
+                            "progress_ms": interpolated_ms,
+                            "active_index": find_active_lyric_index(cached.cues, interpolated_ms),
+                        }
+                    )
+                return cached
+
+        # Step 3: Poll Spotify currently-playing endpoint and update cache.
+        fresh_snapshot = self._poll_spotify_playback(runtime_state)
+        with self._lock:
+            self._last_poll_epoch = time.time()
+            self._last_playback_fetched_epoch = self._last_poll_epoch
+            self._last_snapshot = fresh_snapshot
+        return fresh_snapshot
+
+    def _ensure_valid_access_token(self, runtime_state: RuntimeState) -> str:
+        """Return a fresh access token, refreshing automatically when near expiry."""
+        now_epoch = time.time()
+        token_missing_or_expired = (
+            not runtime_state.spotify_access_token
+            or (runtime_state.spotify_token_expires_at > 0 and now_epoch >= runtime_state.spotify_token_expires_at - 45)
+        )
+        can_refresh = bool(
+            runtime_state.spotify_refresh_token
+            and runtime_state.spotify_client_id
+            and runtime_state.spotify_client_secret
+        )
+        if token_missing_or_expired and can_refresh:
+            token_payload = refresh_spotify_access_token(
+                refresh_token=runtime_state.spotify_refresh_token,
+                client_id=runtime_state.spotify_client_id,
+                client_secret=runtime_state.spotify_client_secret,
+                http_client=self._http_client,
+            )
+            new_access_token = str(token_payload.get("access_token", ""))
+            expires_in = int(token_payload.get("expires_in", 3600))
+            updated_refresh = str(token_payload.get("refresh_token") or runtime_state.spotify_refresh_token)
+            self._state_store.update(
+                spotify_access_token=new_access_token,
+                spotify_refresh_token=updated_refresh,
+                spotify_token_expires_at=time.time() + expires_in,
+            )
+            return new_access_token
+        return runtime_state.spotify_access_token
+
+    def _poll_spotify_playback(self, runtime_state: RuntimeState) -> PlaybackSnapshot:
+        """Call Spotify Web API currently-playing endpoint with 401 refresh retry."""
+        try:
+            access_token = self._ensure_valid_access_token(runtime_state)
+            response = self._run_get(
+                f"{SPOTIFY_API_BASE}/me/player/currently-playing",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            if response.status_code == 401 and runtime_state.spotify_refresh_token and runtime_state.spotify_client_id:
+                self._state_store.update(spotify_token_expires_at=1.0)
+                refreshed_state = self._state_store.snapshot()
+                access_token = self._ensure_valid_access_token(refreshed_state)
+                response = self._run_get(
+                    f"{SPOTIFY_API_BASE}/me/player/currently-playing",
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+        except httpx.HTTPError as http_error:
+            return PlaybackSnapshot(
+                track_id="",
+                track_title="Spotify Connection Issue",
+                artist_name="Check token or network",
+                album_name="",
+                progress_ms=0,
+                duration_ms=1,
+                is_playing=False,
+                lyrics_source="NONE",
+                cues=[],
+                active_index=-1,
+                status_notice=f"Spotify request failed: {http_error}",
+            )
+
+        if response.status_code == 204 or not response.content:
+            return PlaybackSnapshot(
+                track_id="",
+                track_title="Nothing Playing on Spotify",
+                artist_name="Start a song on any Spotify device",
+                album_name="",
+                progress_ms=0,
+                duration_ms=1,
+                is_playing=False,
+                lyrics_source="IDLE",
+                cues=[],
+                active_index=-1,
+                status_notice="Spotify is currently idle.",
+            )
+
+        if response.status_code >= 400:
+            return PlaybackSnapshot(
+                track_id="",
+                track_title="Spotify Auth Error",
+                artist_name=f"HTTP {response.status_code}",
+                album_name="",
+                progress_ms=0,
+                duration_ms=1,
+                is_playing=False,
+                lyrics_source="ERROR",
+                cues=[],
+                active_index=-1,
+                status_notice="Spotify rejected token. Re-authorize or paste a fresh token in Studio.",
+            )
+
+        payload = response.json()
+        track_item = payload.get("item") or {}
+        if not track_item:
+            return PlaybackSnapshot(
+                track_id="",
+                track_title="Podcast or Unsupported Item",
+                artist_name="Spotify",
+                album_name="",
+                progress_ms=int(payload.get("progress_ms") or 0),
+                duration_ms=1,
+                is_playing=bool(payload.get("is_playing", False)),
+                lyrics_source="NONE",
+                cues=[],
+                active_index=-1,
+                status_notice="Non-track item playing.",
+            )
+
+        track_id = str(track_item.get("id") or "")
+        track_title = str(track_item.get("name") or "Unknown Track")
+        artists_list = track_item.get("artists") or []
+        artist_name = ", ".join(str(artist.get("name", "")) for artist in artists_list if artist.get("name")) or "Unknown Artist"
+        album_name = str((track_item.get("album") or {}).get("name") or "")
+        duration_ms = int(track_item.get("duration_ms") or 1)
+        progress_ms = int(payload.get("progress_ms") or 0)
+        is_playing = bool(payload.get("is_playing", False))
+
+        lyrics_source, lyric_cues = self.resolve_synced_lyrics(
+            track_id=track_id,
+            track_title=track_title,
+            artist_name=artist_name,
+            album_name=album_name,
+            duration_ms=duration_ms,
+            sp_dc_cookie=runtime_state.spotify_sp_dc_cookie,
+        )
+        notice_text = "" if lyric_cues else "No synced lyrics found for this track yet."
+        return PlaybackSnapshot(
+            track_id=track_id,
+            track_title=track_title,
+            artist_name=artist_name,
+            album_name=album_name,
+            progress_ms=progress_ms,
+            duration_ms=duration_ms,
+            is_playing=is_playing,
+            lyrics_source=lyrics_source,
+            cues=lyric_cues,
+            active_index=find_active_lyric_index(lyric_cues, progress_ms),
+            status_notice=notice_text,
+        )
+
+    def resolve_synced_lyrics(
+        self,
+        track_id: str,
+        track_title: str,
+        artist_name: str,
+        album_name: str,
+        duration_ms: int,
+        sp_dc_cookie: str,
+    ) -> tuple[str, list[LyricCue]]:
+        """Fetch synced lyrics via cache -> optional sp_dc -> open LRCLIB fallback."""
+        cache_key = track_id or f"{artist_name}__{track_title}".lower().replace("/", "_")
+
+        # Step 1: Check fast in-memory and JSON disk cache.
+        if cache_key in self._memory_lyrics_cache:
+            return self._memory_lyrics_cache[cache_key]
+
+        disk_cache_path = self._lyrics_cache_dir / f"{cache_key}.json"
+        if disk_cache_path.is_file():
+            try:
+                cached_json = json.loads(disk_cache_path.read_text(encoding="utf-8"))
+                cached_cues = [LyricCue(int(row["start_ms"]), str(row["text"])) for row in cached_json.get("cues", [])]
+                cached_source = str(cached_json.get("source", "CACHE"))
+                if cached_cues:
+                    self._memory_lyrics_cache[cache_key] = (cached_source, cached_cues)
+                    return cached_source, cached_cues
+            except (OSError, ValueError, KeyError):
+                pass
+
+        # Step 2: Try Spotify internal color-lyrics endpoint when user supplies sp_dc cookie.
+        resolved_source = "NONE"
+        resolved_cues: list[LyricCue] = []
+        if sp_dc_cookie and track_id:
+            resolved_cues = self._fetch_spotify_internal_lyrics(track_id=track_id, sp_dc_cookie=sp_dc_cookie)
+            if resolved_cues:
+                resolved_source = "SPOTIFY"
+
+        # Step 3: Fall back automatically to LRCLIB open synced-lyrics API.
+        if not resolved_cues:
+            resolved_cues = self._fetch_lrclib_lyrics(
+                track_title=track_title,
+                artist_name=artist_name,
+                album_name=album_name,
+                duration_ms=duration_ms,
+            )
+            if resolved_cues:
+                resolved_source = "LRCLIB"
+
+        # Step 4: Cache non-empty lyrics so repeated polls never hit external servers.
+        if resolved_cues:
+            self._memory_lyrics_cache[cache_key] = (resolved_source, resolved_cues)
+            try:
+                serialized = {
+                    "source": resolved_source,
+                    "cues": [{"start_ms": cue.start_ms, "text": cue.text} for cue in resolved_cues],
+                }
+                disk_cache_path.write_text(json.dumps(serialized), encoding="utf-8")
+            except OSError:
+                pass
+
+        return resolved_source, resolved_cues
+
+    def _fetch_spotify_internal_lyrics(self, track_id: str, sp_dc_cookie: str) -> list[LyricCue]:
+        """Fetch timed lyrics using the user's optional sp_dc web player cookie."""
+        try:
+            now_epoch = time.time()
+            if not self._web_token or now_epoch >= self._web_token_expires_at - 60:
+                token_resp = self._run_get(
+                    SPOTIFY_WEB_TOKEN_URL,
+                    headers={
+                        "Cookie": f"sp_dc={sp_dc_cookie}",
+                        "User-Agent": "Mozilla/5.0",
+                    },
+                )
+                if token_resp.status_code >= 400:
+                    return []
+                token_json = token_resp.json()
+                self._web_token = str(token_json.get("accessToken", ""))
+                expires_ms = int(token_json.get("accessTokenExpirationTimestampMs", 0))
+                self._web_token_expires_at = expires_ms / 1000.0 if expires_ms else (now_epoch + 1800)
+
+            if not self._web_token:
+                return []
+
+            lyrics_resp = self._run_get(
+                f"{SPOTIFY_COLOR_LYRICS_URL}/{track_id}",
+                headers={
+                    "Authorization": f"Bearer {self._web_token}",
+                    "app-platform": "WebPlayer",
+                    "User-Agent": "Mozilla/5.0",
+                },
+                params={"format": "json", "market": "from_token"},
+            )
+            if lyrics_resp.status_code >= 400:
+                return []
+
+            raw_lines = (lyrics_resp.json().get("lyrics") or {}).get("lines") or []
+            parsed_cues: list[LyricCue] = []
+            for line_obj in raw_lines:
+                words = str(line_obj.get("words") or "").strip()
+                start_ms = int(line_obj.get("startTimeMs") or 0)
+                if words:
+                    parsed_cues.append(LyricCue(start_ms=start_ms, text=words))
+            return parsed_cues
+        except (httpx.HTTPError, ValueError, TypeError):
+            return []
+
+    def _fetch_lrclib_lyrics(
+        self,
+        track_title: str,
+        artist_name: str,
+        album_name: str,
+        duration_ms: int,
+    ) -> list[LyricCue]:
+        """Fetch community time-synced LRC lyrics from LRCLIB with no auth required."""
+        try:
+            query_params: dict[str, object] = {
+                "track_name": track_title,
+                "artist_name": artist_name,
+                "duration": max(1, duration_ms // 1000),
+            }
+            if album_name:
+                query_params["album_name"] = album_name
+
+            response = self._run_get(
+                LRCLIB_API_URL,
+                headers={"User-Agent": "KindleDeskHub/0.1 (local e-ink display)"},
+                params=query_params,
+            )
+            if response.status_code >= 400:
+                return []
+
+            payload = response.json()
+            synced_lrc = str(payload.get("syncedLyrics") or "")
+            if synced_lrc:
+                return parse_lrc_timestamps(synced_lrc)
+
+            plain_lyrics = str(payload.get("plainLyrics") or "")
+            if plain_lyrics:
+                return [
+                    LyricCue(start_ms=0, text=line.strip())
+                    for line in plain_lyrics.splitlines()
+                    if line.strip()
+                ]
+            return []
+        except (httpx.HTTPError, ValueError, TypeError):
+            return []
