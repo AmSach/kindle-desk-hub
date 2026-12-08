@@ -1,7 +1,7 @@
--- Kindle Desk Hub - Standalone Wi-Fi + Instant Tap-to-Exit Runtime
+-- Kindle Desk Hub - Fast Standalone Wi-Fi + Tap-to-Exit Runtime
 -- Runs inside KOReader's LuaJIT runtime on PW3 (5.16.2.1.1).
--- Modes: spotify, clock, leaderboard, lamp, png, pdf, auto
--- Never locks the device: tapping the screen OR pressing Power exits immediately.
+-- Draws immediately using batched FBInk calls, never stalls on unreachable PC ports,
+-- and exits cleanly on any screen tap or Power key press.
 
 package.path = "/mnt/us/desk_hub/?.lua;common/?.lua;frontend/?.lua;ffi/?.lua;" .. package.path
 package.cpath = "common/?.so;/usr/lib/lua/?.so;" .. package.cpath
@@ -12,12 +12,11 @@ local socket = require("socket")
 local http = require("socket.http")
 local https = require("ssl.https")
 local ltn12 = require("ltn12")
-local url_mod = require("socket.url")
 local json = require("rapidjson")
 local touch = require("desk_hub_touch")
 
 https.TIMEOUT = 5
-http.TIMEOUT = 2
+http.TIMEOUT = 1.5
 
 local TARGET_MODE = arg[1] or "auto"
 local SERVER_URL = os.getenv("DESK_HUB_SERVER_URL") or "http://10.10.33.207:8787"
@@ -33,6 +32,9 @@ local FONT_ITALIC = "/mnt/us/desk_hub/fonts/georgiai.ttf"
 local FONT_MONO = "/mnt/us/desk_hub/fonts/CascadiaMono.ttf"
 
 os.execute("mkdir -p " .. LYRICS_CACHE_DIR .. " >/dev/null 2>&1")
+
+local SERVER_HOST, SERVER_PORT = SERVER_URL:match("^https?://([^:/]+):?(%d*)")
+SERVER_PORT = tonumber(SERVER_PORT) or 8787
 
 local function file_exists(path)
     local handle = io.open(path, "rb")
@@ -96,36 +98,23 @@ local function fbink_clear(full_flash)
     end
 end
 
-local function fbink_print_ttf(text, variant, px_size, top_px, bottom_px, left_px, right_px, invert_pill)
+local function fbink_print_safe(text, variant, px_size, cli_flags, t_subopts, fallback_row)
     local spec = font_spec_prefix(variant, px_size)
-    local flags = "-q -m"
-    if invert_pill then
-        flags = flags .. " -h"
-    end
+    local flags = cli_flags or "-q -m"
     if spec then
-        local cmd = string.format(
-            "%s %s -t %s,top=%d,bottom=%d,left=%d,right=%d,padding=BOTH %s >/dev/null 2>&1",
-            FBINK_BIN,
-            flags,
-            spec,
-            top_px or 0,
-            bottom_px or 0,
-            left_px or 56,
-            right_px or 56,
-            shell_quote(text)
-        )
-        os.execute(cmd)
-    else
-        local row = math.floor((top_px or 0) / 36)
-        local fallback_cmd = string.format(
-            "%s %s -y %d %s >/dev/null 2>&1",
-            FBINK_BIN,
-            flags,
-            row,
-            shell_quote(text)
-        )
-        os.execute(fallback_cmd)
+        local full_t = spec
+        if t_subopts and t_subopts ~= "" then
+            full_t = spec .. "," .. t_subopts
+        end
+        local cmd = string.format("%s %s -t %s %s >/dev/null 2>&1", FBINK_BIN, flags, full_t, shell_quote(text))
+        local rc = os.execute(cmd)
+        if rc == 0 or rc == true then
+            return
+        end
     end
+    local clean_plain = tostring(text or ""):gsub("[*_]", "")
+    local row_arg = fallback_row and ("-y " .. tostring(fallback_row)) or "-M"
+    os.execute(string.format("%s -q -m %s %s >/dev/null 2>&1", FBINK_BIN, row_arg, shell_quote(clean_plain)))
 end
 
 local function read_battery_pct()
@@ -142,6 +131,18 @@ local function read_wifi_ip()
     local val = handle:read("*l") or ""
     handle:close()
     return val:gsub("%s+", "")
+end
+
+local function fast_tcp_ping(timeout_sec)
+    if not SERVER_HOST or SERVER_HOST == "" then
+        return false
+    end
+    local tcp = socket.tcp()
+    if not tcp then return false end
+    tcp:settimeout(timeout_sec or 0.35)
+    local ok = tcp:connect(SERVER_HOST, SERVER_PORT)
+    pcall(function() tcp:close() end)
+    return ok == 1
 end
 
 local function http_fetch(req_url, method, headers, body, timeout_sec)
@@ -162,7 +163,7 @@ local function http_fetch(req_url, method, headers, body, timeout_sec)
     end
 
     if is_https then
-        https.TIMEOUT = timeout_sec or 6
+        https.TIMEOUT = timeout_sec or 5
         local ok, status, resp_headers = https.request(req_tbl)
         return ok and tonumber(status) or nil, table.concat(chunks), resp_headers
     else
@@ -173,6 +174,9 @@ local function http_fetch(req_url, method, headers, body, timeout_sec)
 end
 
 local function is_pc_reachable()
+    if not fast_tcp_ping(0.35) then
+        return false
+    end
     local status, _ = http_fetch(SERVER_URL .. "/api/health", "GET", nil, nil, 0.8)
     return status == 200
 end
@@ -182,7 +186,7 @@ local function tell_pc_mode(mode_name)
         return
     end
     local body = '{"mode":"' .. mode_name .. '"}'
-    http_fetch(SERVER_URL .. "/api/mode", "POST", { ["content-type"] = "application/json" }, body, 0.9)
+    http_fetch(SERVER_URL .. "/api/mode", "POST", { ["content-type"] = "application/json" }, body, 0.8)
 end
 
 -- =========================================================================
@@ -229,7 +233,7 @@ local function refresh_spotify_token_standalone(auth)
         "POST",
         { ["content-type"] = "application/x-www-form-urlencoded" },
         table.concat(form_parts, "&"),
-        7
+        6
     )
     if status == 200 then
         local ok, payload = pcall(json.decode, body)
@@ -288,7 +292,7 @@ local function fetch_lrclib_cues(track_title, artist_name, album_name, duration_
         q_get = q_get .. "&album_name=" .. url_encode(album_name)
     end
 
-    local status, body = http_fetch(q_get, "GET", headers, nil, 6)
+    local status, body = http_fetch(q_get, "GET", headers, nil, 5)
     local cues = {}
     if status == 200 then
         local ok, data = pcall(json.decode, body)
@@ -303,7 +307,7 @@ local function fetch_lrclib_cues(track_title, artist_name, album_name, duration_
             url_encode(track_title),
             url_encode(artist_name)
         )
-        local s_code, s_body = http_fetch(q_search, "GET", headers, nil, 6)
+        local s_code, s_body = http_fetch(q_search, "GET", headers, nil, 5)
         if s_code == 200 then
             local ok, list = pcall(json.decode, s_body)
             if ok and type(list) == "table" and #list > 0 then
@@ -344,99 +348,97 @@ local function format_mm_ss(ms)
     return string.format("%d:%02d", math.floor(sec / 60), sec % 60)
 end
 
-local function render_standalone_spotify_screen(track_title, artist_name, album_name, progress_ms, duration_ms, cues, active_idx, source_tag)
-    fbink_clear(false)
+local function sanitize_md(text)
+    return (tostring(text or ""):gsub("[*_]", ""))
+end
+
+local function render_standalone_spotify_screen(track_title, artist_name, album_name, progress_ms, duration_ms, cues, active_idx, source_tag, full_clear)
+    fbink_clear(full_clear)
     local time_now = os.date("%I:%M %p"):gsub("^0", "")
-    local bat = read_battery_pct()
-    local top_status = string.format("%s  |  %s  |  BAT %s", source_tag, time_now, bat ~= "" and bat or "--")
-
-    -- Top banner
-    fbink_print_ttf(top_status, "mono", 27, 26, 0, 32, 32, true)
-    -- Track Header centered cleanly and generously sized for 6-inch screen
-    fbink_print_ttf(track_title, "bold", 50, 108, 0, 36, 36, false)
-    local sub = artist_name
-    if album_name and album_name ~= "" then
-        sub = artist_name .. "  -  " .. album_name
-    end
-    fbink_print_ttf(sub, "italic", 34, 206, 0, 40, 40, false)
-
     local remaining_ms = math.max(0, (duration_ms or 0) - (progress_ms or 0))
     local page_size = 5
     local total_cues = math.max(1, #cues)
     local page_idx = math.floor((active_idx - 1) / page_size)
     local total_pages = math.max(1, math.ceil(#cues / page_size))
-    local meta_strip = string.format(
-        "%s / -%s (%s)  |  PAGE %d/%d  |  CUE %d/%d",
-        format_mm_ss(progress_ms),
-        format_mm_ss(remaining_ms),
-        format_mm_ss(duration_ms),
-        page_idx + 1,
-        total_pages,
-        active_idx,
-        total_cues
-    )
-    fbink_print_ttf(meta_strip, "mono", 25, 276, 0, 32, 32, false)
 
-    -- Centered Vertical & Horizontal Lyrics Stage (y = 360 .. 1270)
+    local top_status = string.format("%s  |  %s  |  %s / -%s  |  PAGE %d/%d", source_tag, time_now, format_mm_ss(progress_ms), format_mm_ss(remaining_ms), page_idx + 1, total_pages)
+    fbink_print_safe(top_status, "mono", 25, "-q -m -h", "top=28,left=28,right=28,padding=BOTH", 1)
+
+    local sub = artist_name
+    if album_name and album_name ~= "" then
+        sub = artist_name .. "  -  " .. album_name
+    end
+    local header_text = string.format("**%s**\n*%s*", sanitize_md(track_title), sanitize_md(sub))
+    fbink_print_safe(header_text, "regular", 44, "-q -m", "top=105,left=36,right=36,format", 3)
+
     if #cues == 0 then
-        fbink_print_ttf("No synced lyrics found for this track.", "italic", 40, 680, 0, 48, 48, false)
+        fbink_print_safe("No synced lyrics found for this track.", "italic", 42, "-q -m -M", "left=48,right=48", 14)
     else
         local block_start = (page_idx * page_size) + 1
         local block_end = math.min(#cues, block_start + page_size - 1)
-        local count = (block_end - block_start) + 1
-        local row_pitch = 160
-        local total_block_h = count * row_pitch
-        local stage_top = 360
-        local stage_h = 890
-        local y_cursor = stage_top + math.max(12, math.floor((stage_h - total_block_h) / 2))
-
+        local lines_fmt = {}
         for idx = block_start, block_end do
-            local cue = cues[idx]
-            local is_active = (idx == active_idx)
-            local px = is_active and 46 or 38
-            local style = is_active and "bold" or ((idx < active_idx) and "italic" or "regular")
-            fbink_print_ttf(cue.text, style, px, y_cursor, 0, 44, 44, is_active)
-            y_cursor = y_cursor + row_pitch
+            local txt = sanitize_md(cues[idx].text)
+            if idx == active_idx then
+                table.insert(lines_fmt, "**>  " .. txt .. "  <**")
+            elseif idx < active_idx then
+                table.insert(lines_fmt, "*" .. txt .. "*")
+            else
+                table.insert(lines_fmt, txt)
+            end
         end
+        fbink_print_safe(
+            table.concat(lines_fmt, "\n\n"),
+            "regular",
+            44,
+            "-q -m -M",
+            "top=280,bottom=120,left=44,right=44,padding=BOTH,format",
+            12
+        )
     end
 
-    fbink_print_ttf("[ TAP SCREEN ANYWHERE TO EXIT ]", "mono", 25, 1345, 0, 32, 32, false)
+    fbink_print_safe(
+        string.format("CUE %d/%d  |  [ TAP SCREEN TO EXIT ]", active_idx, total_cues),
+        "mono",
+        25,
+        "-q -m",
+        "top=1355,left=32,right=32,padding=BOTH",
+        38
+    )
 end
 
 -- =========================================================================
--- PC BRIDGE + FALLBACK HELPER
+-- FAST STANDALONE STATUS / WAITING CARD (MAX 3 FBINK CALLS = ~0.5s!)
 -- =========================================================================
 
-local function render_waiting_or_setup_card(headline, details_line_1, details_line_2)
+local function render_waiting_or_setup_card(headline, body_text)
     fbink_clear(true)
     local clock_str = os.date("%I:%M %p"):gsub("^0", "")
     local date_str = os.date("%A, %b %d %Y")
     local bat = read_battery_pct()
     local ip = read_wifi_ip()
 
-    fbink_print_ttf(clock_str, "bold", 145, 175, 0, 32, 32, false)
-    fbink_print_ttf(date_str, "italic", 42, 400, 0, 40, 40, false)
-    fbink_print_ttf(headline, "bold", 42, 540, 0, 44, 44, true)
-    fbink_print_ttf(details_line_1, "regular", 34, 690, 0, 48, 48, false)
-    fbink_print_ttf(details_line_2, "regular", 34, 860, 0, 48, 48, false)
+    local hero = string.format("**%s**\n*%s*", clock_str, date_str)
+    fbink_print_safe(hero, "regular", 72, "-q -m", "top=140,left=36,right=36,format", 4)
 
-    local telemetry = string.format(
-        "Wi-Fi: %s  |  Bat: %s  |  %s",
+    local card = string.format("**%s**\n\n%s", sanitize_md(headline), sanitize_md(body_text))
+    fbink_print_safe(card, "regular", 34, "-q -m -M", "top=480,bottom=180,left=48,right=48,padding=BOTH,format", 16)
+
+    local footer = string.format(
+        "Wi-Fi %s  |  Bat %s  |  [ TAP SCREEN TO EXIT ]",
         ip ~= "" and ip or "Offline",
-        bat ~= "" and bat or "--",
-        SERVER_URL
+        bat ~= "" and bat or "--"
     )
-    fbink_print_ttf(telemetry, "mono", 24, 1210, 0, 32, 32, false)
-    fbink_print_ttf("[ TAP ANYWHERE ON SCREEN TO EXIT ]", "mono", 26, 1335, 0, 32, 32, false)
+    fbink_print_safe(footer, "mono", 24, "-q -m", "top=1348,left=28,right=28,padding=BOTH", 38)
 end
 
 local function run_pc_pull_iteration(last_hash, partial_updates)
-    local status, meta_line = http_fetch(SERVER_URL .. "/api/kindle/meta.txt", "GET", nil, nil, 1.5)
+    local status, meta_line = http_fetch(SERVER_URL .. "/api/kindle/meta.txt", "GET", nil, nil, 1.4)
     if status ~= 200 or not meta_line or meta_line == "" then
         return false, last_hash, partial_updates, 3000
     end
 
-    local mode_str, frame_hash, poll_str, full_str = meta_line:match("^([^|]*)|([^|]*)|([^|]*)|([^\r\n]*)")
+    local _, frame_hash, poll_str, full_str = meta_line:match("^([^|]*)|([^|]*)|([^|]*)|([^\r\n]*)")
     local poll_ms = tonumber(poll_str) or 1500
     local full_flag = (full_str == "1")
 
@@ -459,7 +461,7 @@ local function run_pc_pull_iteration(last_hash, partial_updates)
 end
 
 -- =========================================================================
--- MODE RUNNERS
+-- MODE RUNNERS (ALWAYS PAINT IMMEDIATELY BEFORE NETWORK PROBES!)
 -- =========================================================================
 
 local function run_lamp_mode()
@@ -472,60 +474,79 @@ local function run_lamp_mode()
 
     os.execute("lipc-set-prop com.lab126.powerd flIntensity 24 >/dev/null 2>&1")
     fbink_clear(true)
-    fbink_print_ttf("[ DESK LAMP 24/24  -  TAP ANYWHERE TO EXIT ]", "mono", 20, 1365, 0, 48, 48, false)
+    fbink_print_safe("[ DESK LAMP 24/24  -  TAP ANYWHERE TO EXIT ]", "mono", 25, "-q -m", "top=1355,left=28,right=28", 38)
 
     while true do
-        if touch.wait_ms(2500) then
+        if touch.wait_ms(2000) then
             break
         end
     end
     os.execute("lipc-set-prop com.lab126.powerd flIntensity " .. prev_brightness .. " >/dev/null 2>&1")
 end
 
+local function draw_standalone_clock_now(last_minute, bat, ip)
+    local now_hm = os.date("%I:%M"):gsub("^0", "")
+    local now_ampm = os.date("%p")
+    fbink_clear(last_minute == "")
+    fbink_print_safe("TABLE CLOCK  |  " .. now_ampm .. "  |  STANDALONE", "mono", 27, "-q -m -h", "top=28,left=28,right=28,padding=BOTH", 1)
+    fbink_print_safe(now_hm, "bold", 250, "-q -m -M", "bottom=140,left=16,right=16", 14)
+    fbink_print_safe(os.date("%A, %B %d, %Y"), "italic", 48, "-q -m", "top=850,left=32,right=32", 24)
+    fbink_print_safe(
+        string.format("Battery %s  |  Wi-Fi %s  |  [ TAP TO EXIT ]", bat ~= "" and bat or "--", ip ~= "" and ip or "Offline"),
+        "mono",
+        25,
+        "-q -m",
+        "top=1350,left=28,right=28",
+        38
+    )
+    return now_hm
+end
+
 local function run_clock_mode()
-    local last_minute = ""
+    local bat = read_battery_pct()
+    local ip = read_wifi_ip()
+    local last_minute = draw_standalone_clock_now("", bat, ip)
     local last_hash = ""
     local partial_count = 0
+    local pc_checked = false
 
     while true do
-        if is_pc_reachable() then
-            tell_pc_mode("clock")
+        if not pc_checked then
+            pc_checked = true
+            if is_pc_reachable() then
+                tell_pc_mode("clock")
+                local ok_pull, new_hash, new_partial, poll_ms = run_pc_pull_iteration(last_hash, partial_count)
+                if ok_pull then
+                    last_hash = new_hash
+                    partial_count = new_partial
+                    last_minute = ""
+                    if touch.wait_ms(poll_ms) then return end
+                end
+            end
+        elseif last_hash ~= "" then
             local ok_pull, new_hash, new_partial, poll_ms = run_pc_pull_iteration(last_hash, partial_count)
             if ok_pull then
                 last_hash = new_hash
                 partial_count = new_partial
-                last_minute = ""
                 if touch.wait_ms(poll_ms) then return end
-            end
-        else
-            local now_hm = os.date("%I:%M"):gsub("^0", "")
-            local now_ampm = os.date("%p")
-            if now_hm ~= last_minute then
-                fbink_clear(last_minute == "")
-                local bat = read_battery_pct()
-                local ip = read_wifi_ip()
-                fbink_print_ttf("TABLE CLOCK  |  " .. now_ampm .. "  |  STANDALONE", "mono", 27, 32, 0, 36, 36, true)
-                fbink_print_ttf(now_hm, "bold", 250, 380, 0, 20, 20, false)
-                fbink_print_ttf(os.date("%A, %B %d, %Y"), "italic", 48, 760, 0, 36, 36, false)
-                fbink_print_ttf(
-                    string.format("Battery %s  |  Wi-Fi %s  |  [ TAP TO EXIT ]", bat ~= "" and bat or "--", ip ~= "" and ip or "Offline"),
-                    "mono",
-                    25,
-                    1338,
-                    0,
-                    32,
-                    32,
-                    false
-                )
-                last_minute = now_hm
+            else
                 last_hash = ""
             end
-            if touch.wait_ms(4000) then return end
         end
+
+        local now_hm = os.date("%I:%M"):gsub("^0", "")
+        if now_hm ~= last_minute then
+            bat = read_battery_pct()
+            ip = read_wifi_ip()
+            last_minute = draw_standalone_clock_now(last_minute, bat, ip)
+        end
+        if touch.wait_ms(4000) then return end
+        pc_checked = false
     end
 end
 
 local function run_leaderboard_mode()
+    render_waiting_or_setup_card("Loading Leaderboard...", "Fetching live GitHub E-Ink Stars / PC Studio over Wi-Fi...")
     local last_hash = ""
     local partial_count = 0
     local standalone_drawn_at = 0
@@ -547,38 +568,37 @@ local function run_leaderboard_mode()
                     "GET",
                     { ["User-Agent"] = "KindleDeskHub/1.0", ["Accept"] = "application/vnd.github+json" },
                     nil,
-                    7
+                    6
                 )
                 if status == 200 then
                     local ok, data = pcall(json.decode, body)
                     if ok and data and type(data.items) == "table" and #data.items > 0 then
                         fbink_clear(true)
-                        fbink_print_ttf("GITHUB TOP E-INK (STANDALONE WI-FI)", "mono", 27, 28, 0, 32, 32, true)
-                        local y_pos = 132
+                        fbink_print_safe("GITHUB TOP E-INK (STANDALONE WI-FI)", "mono", 26, "-q -m -h", "top=28,left=28,right=28,padding=BOTH", 1)
+                        local rows = {}
                         for idx, repo in ipairs(data.items) do
                             if idx > 6 then break end
-                            local line_str = string.format("#%d %s (%s)", idx, tostring(repo.full_name or ""), tostring(repo.stargazers_count or 0))
-                            local desc_str = tostring(repo.description or ""):sub(1, 48)
-                            fbink_print_ttf(line_str, "bold", 34, y_pos, 0, 36, 36, idx == 1)
-                            fbink_print_ttf(desc_str, "italic", 27, y_pos + 74, 0, 44, 44, false)
-                            y_pos = y_pos + 188
+                            local nm = sanitize_md(repo.full_name or "")
+                            local st_cnt = tostring(repo.stargazers_count or 0)
+                            local dsc = sanitize_md(tostring(repo.description or ""):sub(1, 52))
+                            table.insert(rows, string.format("**#%d  %s  (%s stars)**\n*%s*", idx, nm, st_cnt, dsc))
                         end
-                        fbink_print_ttf("[ TAP ANYWHERE TO EXIT ]", "mono", 25, 1342, 0, 32, 32, false)
+                        fbink_print_safe(
+                            table.concat(rows, "\n\n"),
+                            "regular",
+                            30,
+                            "-q -m -M",
+                            "top=120,bottom=110,left=36,right=36,padding=BOTH,format",
+                            5
+                        )
+                        fbink_print_safe("[ TAP SCREEN ANYWHERE TO EXIT ]", "mono", 25, "-q -m", "top=1350,left=28,right=28", 38)
                         standalone_drawn_at = now_sec
                     else
-                        render_waiting_or_setup_card(
-                            "Leaderboard Offline",
-                            "Could not parse GitHub feed and PC Studio is unreachable.",
-                            "Connect Kindle to Wi-Fi or open PC Firewall port 8787."
-                        )
+                        render_waiting_or_setup_card("Leaderboard Offline", "Could not parse GitHub feed and PC Studio is unreachable.")
                         standalone_drawn_at = now_sec
                     end
                 else
-                    render_waiting_or_setup_card(
-                        "Leaderboard Standalone Wi-Fi",
-                        "Unable to reach GitHub API or PC Studio (" .. SERVER_URL .. ").",
-                        "Verify Kindle Wi-Fi is active or allow PC Firewall port 8787."
-                    )
+                    render_waiting_or_setup_card("Leaderboard Offline", "Check Kindle Wi-Fi or run Allow_Firewall_Port_8787.bat on PC.")
                     standalone_drawn_at = now_sec
                 end
             end
@@ -598,7 +618,6 @@ local function run_spotify_mode()
     local setup_shown = false
 
     while true do
-        -- Refresh standalone auth from disk in case user just dropped spotify_auth.json
         auth = load_spotify_auth()
         has_standalone_oauth = (auth.access_token and auth.access_token ~= "") or (auth.refresh_token and auth.refresh_token ~= "")
 
@@ -611,7 +630,7 @@ local function run_spotify_mode()
                 "GET",
                 { ["Authorization"] = "Bearer " .. tostring(auth.access_token or "") },
                 nil,
-                6
+                5
             )
             if st == 401 and auth.refresh_token and auth.refresh_token ~= "" then
                 local fresh = refresh_spotify_token_standalone(auth)
@@ -621,7 +640,7 @@ local function run_spotify_mode()
                         "GET",
                         { ["Authorization"] = "Bearer " .. fresh },
                         nil,
-                        6
+                        5
                     )
                 end
             end
@@ -647,7 +666,8 @@ local function run_spotify_mode()
                     if render_key ~= last_rendered_key then
                         render_standalone_spotify_screen(
                             title, artist, album, progress_ms, duration_ms, cached_cues, active_idx,
-                            is_playing and "SPOTIFY STANDALONE WI-FI" or "SPOTIFY PAUSED"
+                            is_playing and "SPOTIFY WI-FI" or "PAUSED",
+                            last_rendered_key == ""
                         )
                         last_rendered_key = render_key
                         setup_shown = false
@@ -655,22 +675,14 @@ local function run_spotify_mode()
                     if touch.wait_ms(is_playing and 1100 or 3500) then return end
                 else
                     if not setup_shown then
-                        render_waiting_or_setup_card(
-                            "Spotify Connected (Idle)",
-                            "Play any song on your phone or PC to display live lyrics.",
-                            "Checking Spotify Wi-Fi playback every 4 seconds."
-                        )
+                        render_waiting_or_setup_card("Spotify Connected (Idle)", "Press Play on any Spotify device; lyrics appear automatically.")
                         setup_shown = true
                     end
                     if touch.wait_ms(4000) then return end
                 end
             elseif st == 204 then
                 if not setup_shown then
-                    render_waiting_or_setup_card(
-                        "Nothing Playing on Spotify",
-                        "Your standalone Spotify OAuth token works over Kindle Wi-Fi.",
-                        "Press play on any device; lyrics appear automatically."
-                    )
+                    render_waiting_or_setup_card("Nothing Playing on Spotify", "Press Play on your phone or PC to display live synced lyrics.")
                     setup_shown = true
                 end
                 if touch.wait_ms(4000) then return end
@@ -685,17 +697,12 @@ local function run_spotify_mode()
                 end
             else
                 if not setup_shown then
-                    render_waiting_or_setup_card(
-                        "Spotify Wi-Fi Auth Error (" .. tostring(st or "No Net") .. ")",
-                        "Check Kindle Wi-Fi connection or re-export spotify_auth.json.",
-                        "Tapping anywhere returns immediately to Library."
-                    )
+                    render_waiting_or_setup_card("Spotify Wi-Fi Error (" .. tostring(st or "No Net") .. ")", "Check Kindle Wi-Fi or export spotify_auth.json again.")
                     setup_shown = true
                 end
                 if touch.wait_ms(4000) then return end
             end
         else
-            -- Try PC Bridge automatically first (0.8s probe - never stalls)
             if is_pc_reachable() then
                 tell_pc_mode("spotify")
                 local ok_pull, new_hash, new_partial, poll_ms = run_pc_pull_iteration(last_hash, partial_count)
@@ -708,9 +715,8 @@ local function run_spotify_mode()
             else
                 if not setup_shown then
                     render_waiting_or_setup_card(
-                        "Spotify Needs PC Bridge OR OAuth Token",
-                        "1) Zero-Login PC Bridge: Run Allow_Firewall_Port_8787.bat as Admin on PC.",
-                        "2) PC-Free Wi-Fi: Save Spotify Client ID in Studio + copy spotify_auth.json here (sp_dc alone returns 403)."
+                        "Connect PC Bridge OR Spotify OAuth",
+                        "1) Zero-Login PC Bridge: Run Allow_Firewall_Port_8787.bat as Admin on PC.\n2) Standalone Wi-Fi: Save Spotify Client ID in Studio and copy spotify_auth.json to /mnt/us/desk_hub/."
                     )
                     setup_shown = true
                 end
@@ -743,9 +749,8 @@ local function run_pc_stream_mode(mode_name)
             told_pc = false
             if not setup_shown then
                 render_waiting_or_setup_card(
-                    "PC Studio Not Reachable on Wi-Fi",
-                    "Start Kindle Desk Hub on your PC and run Allow_Firewall_Port_8787.bat as Admin.",
-                    "Retrying automatically every 3 seconds without locking your Kindle."
+                    "PC Studio Not Reachable (" .. SERVER_URL .. ")",
+                    "Start Kindle Desk Hub on your PC and run Allow_Firewall_Port_8787.bat as Admin."
                 )
                 setup_shown = true
             end
@@ -758,7 +763,7 @@ end
 -- MAIN ENTRYPOINT
 -- =========================================================================
 
-touch.init(0.45)
+touch.init(0.55)
 os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1")
 os.execute("lipc-set-prop com.lab126.powerd flIntensity " .. BRIGHTNESS_LEVEL .. " >/dev/null 2>&1")
 
@@ -780,6 +785,6 @@ touch.close()
 os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1")
 if not ok_run then
     fbink_clear(true)
-    fbink_print_ttf("Desk Hub exited: " .. tostring(err_msg), "mono", 22, 600, 0, 48, 48, false)
-    socket.sleep(2)
+    os.execute(FBINK_BIN .. " -q -f -c -m -M " .. shell_quote("Desk Hub error: " .. tostring(err_msg)))
+    socket.sleep(3)
 end

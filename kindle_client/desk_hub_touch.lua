@@ -1,6 +1,7 @@
 -- Kindle Desk Hub - Non-blocking Touchscreen & Power-Button Exit Detector
 -- Uses KOReader's libfbink_input.so.1 + POSIX poll() via LuaJIT FFI.
 -- Exits cleanly on finger tap release (BTN_TOUCH == 0) or Power/Home press.
+-- Never sleeps during init() so UI draws immediately on launch.
 
 local ffi = require("ffi")
 local bit = require("bit")
@@ -19,7 +20,7 @@ M.ignore_until = 0
 M.ev_size = ffi.sizeof("struct input_event")
 M.ev_buf = ffi.new("struct input_event[32]")
 
-local function now_epoch()
+local function now_sec()
     local tv = ffi.new("struct timeval[1]")
     if C.gettimeofday ~= nil then
         C.gettimeofday(tv, nil)
@@ -28,8 +29,15 @@ local function now_epoch()
     return os.time()
 end
 
-local function drain_fd(fd)
-    while true do
+local function drain_fd_safe(fd)
+    local pfd = ffi.new("struct pollfd[1]")
+    pfd[0].fd = fd
+    pfd[0].events = C.POLLIN
+    for _ = 1, 16 do
+        pfd[0].revents = 0
+        if C.poll(pfd, 1, 0) <= 0 then
+            break
+        end
         local n = tonumber(C.read(fd, M.ev_buf, M.ev_size * 32))
         if n <= 0 then
             break
@@ -58,7 +66,6 @@ function M.init(startup_grace_sec)
                 local dev = devices[i]
                 if dev.matched and dev.fd >= 0 then
                     local fd = tonumber(dev.fd)
-                    -- Ensure non-blocking read even if library opened blocking
                     local flags = C.fcntl(fd, C.F_GETFL, 0)
                     if flags >= 0 then
                         C.fcntl(fd, C.F_SETFL, bit.bor(flags, C.O_NONBLOCK))
@@ -90,19 +97,11 @@ function M.init(startup_grace_sec)
             M.pollfds[i - 1].fd = M.fds[i]
             M.pollfds[i - 1].events = C.POLLIN
             M.pollfds[i - 1].revents = 0
-            drain_fd(M.fds[i])
+            drain_fd_safe(M.fds[i])
         end
     end
 
-    local grace = startup_grace_sec or 0.45
-    M.ignore_until = os.clock() + grace
-    -- Also wall-time sleep grace briefly and drain finger lift from Library launcher tap
-    if M.nfds > 0 then
-        C.usleep(350000)
-        for i = 1, M.nfds do
-            drain_fd(M.fds[i])
-        end
-    end
+    M.ignore_until = now_sec() + (startup_grace_sec or 0.55)
 end
 
 function M.check_tap(timeout_ms)
@@ -132,12 +131,10 @@ function M.check_tap(timeout_ms)
                 local n_events = math.floor(bytes_read / M.ev_size)
                 for j = 0, n_events - 1 do
                     local ev = M.ev_buf[j]
-                    -- Finger lift on PW3 capacitive touch controller (BTN_TOUCH value 0)
                     if ev.type == C.EV_KEY and ev.code == C.BTN_TOUCH and ev.value == 0 then
                         tap_detected = true
                     elseif ev.type == C.EV_ABS and ev.code == C.ABS_MT_TRACKING_ID and ev.value == -1 then
                         tap_detected = true
-                    -- Power button press (KEY_POWER = 116) or Home button (KEY_HOME = 102)
                     elseif ev.type == C.EV_KEY and (ev.code == 116 or ev.code == 102) and ev.value == 1 then
                         tap_detected = true
                     end
@@ -146,6 +143,9 @@ function M.check_tap(timeout_ms)
         end
     end
 
+    if tap_detected and now_sec() < M.ignore_until then
+        return false
+    end
     return tap_detected
 end
 
