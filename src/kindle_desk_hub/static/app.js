@@ -713,5 +713,5 @@ setInterval(() => {
   if (state.activeMode === "spotify") {
     refreshNowPlaying();
   }
-}, 1400);
-setInterval(pollConnectionTelemetry, 4500);
+}, 5000);
+setInterval(pollConnectionTelemetry, 6000);

@@ -824,18 +824,46 @@ function DeskOS:run(initial_mode)
     return self.launch_koreader
 end
 
+function DeskOS:compute_active_cue_index(prog_ms)
+    local cues = self.spotify_cues or {}
+    if #cues == 0 then return 0 end
+    local active_idx = 1
+    for i, c in ipairs(cues) do
+        if (tonumber(c.start_ms) or 0) <= (prog_ms + 250) then
+            active_idx = i
+        else
+            break
+        end
+    end
+    return active_idx
+end
+
 function DeskOS:compute_refresh_interval()
     local m = self.state.mode
     if m == "clock" then return 4 end
     if m == "lamp" then return 30 end
     if m == "spotify" then
-        -- Tick locally every 1.2s when track loaded (zero network!) so controls never freeze; poll remote every ~5s
-        if self.spotify_track and self.spotify_track.is_playing then return 1.2 end
-        if self.pc_online or self.spotify_track then return 4 end
-        return 8
+        -- Sleep cleanly between lyric lines and avoid wasteful 1-second live-seek redraws.
+        local tr = self.spotify_track
+        if tr and tr.is_playing then
+            local cues = self.spotify_cues or {}
+            if #cues > 0 then
+                local now_s = os.time()
+                local elapsed_s = math.max(0, now_s - (self.spotify_synced_epoch or now_s))
+                local est_ms = math.min(tonumber(tr.duration_ms) or 1, (self.spotify_synced_pos_ms or 0) + (elapsed_s * 1000))
+                local cur_idx = self:compute_active_cue_index(est_ms)
+                local next_cue = cues[cur_idx + 1]
+                if next_cue and next_cue.start_ms then
+                    local wait_s = math.ceil(((tonumber(next_cue.start_ms) or est_ms) - est_ms) / 1000)
+                    return math.max(4, math.min(15, wait_s))
+                end
+            end
+            return 15
+        end
+        return self.pc_online and 12 or 20
     end
     if m == "png" or m == "pdf" then
-        return self.pc_online and 2.5 or 8
+        return self.pc_online and 6 or 15
     end
     return 18
 end
@@ -1106,18 +1134,34 @@ function DeskOS:background_tick()
     end
 
     if m == "spotify" then
-        -- Local playback progress interpolation between 5-second remote polls so touch NEVER blocks behind HTTPS!
+        -- Sleep between 15s remote polls; only repaint e-ink when lyric cue, track, or play state actually changes.
         local poll_gap = now_s - (self.last_spotify_net_poll_ts or 0)
-        if not force_probe and self.spotify_track and self.spotify_track.is_playing and poll_gap < 5 then
-            local elapsed_s = math.max(0, now_s - (self.spotify_synced_epoch or now_s))
-            self.spotify_track.progress_ms = math.min(
-                self.spotify_track.duration_ms,
-                (self.spotify_synced_pos_ms or 0) + (elapsed_s * 1000)
-            )
-            return true, false
+        local poll_budget = (self.spotify_track and not self.spotify_track.is_playing) and 30 or 15
+        if not force_probe and self.spotify_track and poll_gap < poll_budget then
+            if self.spotify_track.is_playing then
+                local elapsed_s = math.max(0, now_s - (self.spotify_synced_epoch or now_s))
+                local est_ms = math.min(
+                    self.spotify_track.duration_ms,
+                    (self.spotify_synced_pos_ms or 0) + (elapsed_s * 1000)
+                )
+                self.spotify_track.progress_ms = est_ms
+                local next_cue_idx = self:compute_active_cue_index(est_ms)
+                if next_cue_idx ~= self.spotify_rendered_cue_idx then
+                    return true, false
+                end
+            end
+            return false, false
         end
         self.last_spotify_net_poll_ts = now_s
-        return self:poll_spotify_standalone(), false
+        local changed = self:poll_spotify_standalone()
+        if changed and self.spotify_track then
+            local new_cue_idx = self:compute_active_cue_index(tonumber(self.spotify_track.progress_ms) or 0)
+            local vis_changed = (self.spotify_track_id ~= self.spotify_rendered_tid)
+                or (self.spotify_track.is_playing ~= self.spotify_rendered_playing)
+                or (new_cue_idx ~= self.spotify_rendered_cue_idx)
+            return vis_changed, false
+        end
+        return false, false
     elseif m == "leaderboard" then
         return self:poll_leaderboard_standalone(), false
     end
@@ -1913,10 +1957,10 @@ function DeskOS:render_spotify_standalone(bb, W, top_y, work_h, is_land)
     local f_past = get_font("serif_italic", is_land and 27 or 29)
     local f_active = get_font("serif_bold", is_land and 34 or 36)
 
-    -- 1. HERO TRACK CARD WITH ALBUM COVER ART + METADATA + PROGRESS SCRUBBER (Matches Studio Preview!)
+    -- 1. HERO TRACK CARD WITH ALBUM COVER ART + STATIC METADATA (No energy-wasting live seek bar)
     local card_x = 18
     local card_w = W - 36
-    local card_h = is_land and 168 or 182
+    local card_h = is_land and 146 or 158
     bb:paintRoundedRect(card_x, top_y, card_w, card_h, WHITE, 14)
     bb:paintBorder(card_x, top_y, card_w, card_h, 2, BLACK, 14)
 
@@ -1948,53 +1992,33 @@ function DeskOS:render_spotify_standalone(bb, W, top_y, work_h, is_land)
 
     local tx = art_x + art_sz + 18
     local text_w = (card_x + card_w - 16) - tx
-    draw_left_text(bb, tx, top_y + 14, f_title, tr.title, BLACK, text_w)
+    draw_left_text(bb, tx, top_y + 18, f_title, tr.title, BLACK, text_w)
     local artist_line = tostring(tr.artist or "Spotify") .. (tostring(tr.album or "") ~= "" and ("  |  " .. tostring(tr.album)) or "")
-    draw_left_text(bb, tx, top_y + 56, f_sub, artist_line, GRAY_DARK, text_w)
+    draw_left_text(bb, tx, top_y + 62, f_sub, artist_line, GRAY_DARK, text_w)
 
-    local meta_parts = {}
-    if tostring(tr.year or "") ~= "" then table.insert(meta_parts, tostring(tr.year)) end
-    table.insert(meta_parts, tr.is_playing and "PLAYING" or "PAUSED")
-    table.insert(meta_parts, tostring(tr.source_tag or "SPOTIFY"))
-    draw_left_text(bb, tx, top_y + 92, f_meta, table.concat(meta_parts, "  |  "), GRAY_MID, text_w)
-
-    -- Live Scrubber Progress Bar inside hero card bottom row
     local prog_ms = tonumber(tr.progress_ms) or 0
     local dur_ms = math.max(1, tonumber(tr.duration_ms) or 1)
-    local ratio = math.max(0, math.min(1, prog_ms / dur_ms))
-    local rem_ms = math.max(0, dur_ms - prog_ms)
-    local left_t = format_mmss(prog_ms)
-    local right_t = "-" .. format_mmss(rem_ms) .. " / " .. format_mmss(dur_ms)
-    local lw_t = measure_text(f_time, left_t)
-    local rw_t = measure_text(f_time, right_t)
-    local scrub_y = top_y + card_h - 36
-    draw_left_text(bb, tx, scrub_y - 6, f_time, left_t, GRAY_DARK, lw_t + 8)
-    draw_left_text(bb, card_x + card_w - 16 - rw_t, scrub_y - 6, f_time, right_t, GRAY_DARK, rw_t + 8)
+    local meta_parts = {}
+    if tostring(tr.year or "") ~= "" then table.insert(meta_parts, tostring(tr.year)) end
+    table.insert(meta_parts, "LENGTH " .. format_mmss(dur_ms))
+    table.insert(meta_parts, tr.is_playing and "PLAYING" or "PAUSED")
+    table.insert(meta_parts, tostring(tr.source_tag or "SPOTIFY"))
+    draw_left_text(bb, tx, top_y + card_h - 38, f_meta, table.concat(meta_parts, "  |  "), GRAY_DARK, text_w)
 
-    local bar_l = tx + lw_t + 14
-    local bar_r = card_x + card_w - 16 - rw_t - 14
-    local bar_w = math.max(60, bar_r - bar_l)
-    local bar_cy = scrub_y + 5
-    bb:paintRoundedRect(bar_l, bar_cy - 3, bar_w, 7, GRAY_CARD, 3)
-    local fill_w = math.max(10, math.floor(bar_w * ratio))
-    bb:paintRoundedRect(bar_l, bar_cy - 3, fill_w, 7, BLACK, 3)
-    local knob_x = bar_l + fill_w - 6
-    bb:paintRoundedRect(knob_x, bar_cy - 7, 14, 14, BLACK, 7)
-
-    -- 2. FRAMED STANZA STAGE + BOTTOM PROGRESS FOOTER
+    -- 2. FRAMED STANZA STAGE + BOTTOM FOOTER
     local footer_h = 42
     local stage_y = top_y + card_h + 10
     local stage_h = (work_h - card_h - footer_h) - 18
     bb:paintRoundedRect(card_x, stage_y, card_w, stage_h, WHITE, 14)
     bb:paintBorder(card_x, stage_y, card_w, stage_h, 1, GRAY_CARD, 14)
 
-    local active_idx = 1
-    for i, c in ipairs(cues) do
-        if c.start_ms <= (prog_ms + 250) then active_idx = i else break end
-    end
+    local active_idx = self:compute_active_cue_index(prog_ms)
+    self.spotify_rendered_cue_idx = active_idx
+    self.spotify_rendered_tid = self.spotify_track_id
+    self.spotify_rendered_playing = tr.is_playing
 
     local page_sz = is_land and 5 or 6
-    local page_start = (math.floor((active_idx - 1) / page_sz) * page_sz) + 1
+    local page_start = (math.floor((math.max(1, active_idx) - 1) / page_sz) * page_sz) + 1
     local page_end = math.min(#cues, page_start + page_sz - 1)
 
     local line_step = is_land and 56 or 62
@@ -2049,15 +2073,14 @@ function DeskOS:render_spotify_standalone(bb, W, top_y, work_h, is_land)
         start_y = start_y + item.item_h + item_gap
     end
 
-    -- 3. STANZA FOOTER TELEMETRY
+    -- 3. STANZA FOOTER TELEMETRY (Zero live seek percentage)
     local foot_y = top_y + work_h - footer_h + 8
     local total_stanzas = math.max(1, math.ceil(math.max(1, #cues) / page_sz))
-    local cur_stanza = math.floor((active_idx - 1) / page_sz) + 1
-    local pct = math.min(100, math.floor((prog_ms / dur_ms) * 100 + 0.5))
+    local cur_stanza = math.floor((math.max(1, active_idx) - 1) / page_sz) + 1
     draw_left_text(bb, 24, foot_y, f_meta, string.format("STANZA %d/%d", cur_stanza, total_stanzas), GRAY_DARK, 180)
-    local next_txt = (cues[active_idx + 1] and cues[active_idx + 1].text) or "Listening via Spotify Connect"
+    local next_txt = (cues[active_idx + 1] and cues[active_idx + 1].text) or "Listening via Spotify"
     draw_centered_text(bb, W / 2, foot_y - 2, f_sub, "Next: " .. next_txt, GRAY_DARK, W - 430)
-    local right_stat = string.format("CUE %d/%d · %d%%", active_idx, math.max(1, #cues), pct)
+    local right_stat = string.format("LINE %d/%d", active_idx, math.max(1, #cues))
     local rs_w = measure_text(f_meta, right_stat)
     draw_left_text(bb, W - 24 - rs_w, foot_y, f_meta, right_stat, GRAY_DARK, rs_w + 10)
 end

@@ -769,6 +769,7 @@ def test_virtual_kindle_standalone_sp_dc_totp_and_color_lyrics(tmp_path: Path) -
     assert lua.eval("_G.__active_desk_os.spotify_track.title") == "Beautiful Things"
     assert lua.eval("_G.__active_desk_os.spotify_track.artist") == "Benson Boone"
     assert int(lua.eval("#_G.__active_desk_os.spotify_cues")) == 3
+    assert float(lua.eval("_G.__active_desk_os:compute_refresh_interval()")) >= 4.0
 
     scratch_dir = Path("C:/Users/amans/.gemini/antigravity/brain/56a2b34e-2009-4d1f-904f-1f7439e88e73/scratch")
     if scratch_dir.is_dir():

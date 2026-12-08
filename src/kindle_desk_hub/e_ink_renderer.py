@@ -358,8 +358,8 @@ def _draw_track_hero_card(
     page_tag: str,
     cover_image_bytes: bytes | None,
 ) -> int:
-    """Draw generously proportioned track card with album art, metadata, and scrubber."""
-    card_height = 208 if is_landscape else 232
+    """Draw track card with album art and static metadata (no live seek bar)."""
+    card_height = 178 if is_landscape else 200
     card_right = horizontal_margin + usable_width
     draw_context.rounded_rectangle(
         [horizontal_margin, cursor_y, card_right, cursor_y + card_height],
@@ -369,7 +369,7 @@ def _draw_track_hero_card(
         width=2,
     )
 
-    tile_size = 162 if is_landscape else 182
+    tile_size = 142 if is_landscape else 164
     tile_x = horizontal_margin + 20
     tile_y = cursor_y + ((card_height - tile_size) // 2)
     _paste_cover_or_vinyl_tile(
@@ -383,7 +383,7 @@ def _draw_track_hero_card(
 
     text_left = tile_x + tile_size + 26
     text_width = max(240, (card_right - 22) - text_left)
-    text_cursor_y = cursor_y + (16 if is_landscape else 20)
+    text_cursor_y = cursor_y + (20 if is_landscape else 24)
 
     long_title = len(track_title) > 22
     title_size = (46 if long_title else 52) if is_landscape else (44 if long_title else 52)
@@ -393,38 +393,17 @@ def _draw_track_hero_card(
 
     safe_title = truncate_line_with_ellipsis(draw_context, track_title or "No Track Active", font_title, text_width)
     draw_context.text((text_left, text_cursor_y), safe_title, font=font_title, fill=10)
-    text_cursor_y += 56 if is_landscape else 60
+    text_cursor_y += 58 if is_landscape else 62
 
     subtitle_raw = artist_name if not album_name else f"{artist_name}  |  {album_name}"
     safe_subtitle = truncate_line_with_ellipsis(draw_context, subtitle_raw or "Spotify", font_artist, text_width)
     draw_context.text((text_left, text_cursor_y), safe_subtitle, font=font_artist, fill=55)
-    text_cursor_y += 44 if is_landscape else 48
 
-    meta_display = track_extra_meta or f"{page_tag or 'READY'}  |  300 PPI E-INK"
-    safe_meta = truncate_line_with_ellipsis(draw_context, meta_display.upper(), font_meta, text_width)
-    draw_context.text((text_left, text_cursor_y), safe_meta, font=font_meta, fill=90)
-
-    # Prominent scrubber row at bottom of card
-    scrubber_y = cursor_y + card_height - (42 if is_landscape else 46)
     clamped_duration = max(duration_ms, 1)
-    progress_ratio = min(1.0, max(0.0, progress_ms / clamped_duration))
-    elapsed_str = format_milliseconds(progress_ms)
-    remaining_str = f"-{format_milliseconds(max(0, clamped_duration - progress_ms))}"
-    total_str = f"{remaining_str} / {format_milliseconds(clamped_duration)}"
-
-    elapsed_box = draw_context.textbbox((0, 0), elapsed_str, font=font_meta)
-    total_box = draw_context.textbbox((0, 0), total_str, font=font_meta)
-    draw_context.text((text_left, scrubber_y - 8), elapsed_str, font=font_meta, fill=25)
-    draw_context.text((card_right - 22 - (total_box[2] - total_box[0]), scrubber_y - 8), total_str, font=font_meta, fill=45)
-
-    bar_left = text_left + (elapsed_box[2] - elapsed_box[0]) + 14
-    bar_right = card_right - 22 - (total_box[2] - total_box[0]) - 14
-    bar_span = max(80, bar_right - bar_left)
-    bar_mid_y = scrubber_y + 4
-    draw_context.rounded_rectangle([bar_left, bar_mid_y - 5, bar_right, bar_mid_y + 5], radius=5, fill=215)
-    knob_x = bar_left + max(7, int(bar_span * progress_ratio))
-    draw_context.rounded_rectangle([bar_left, bar_mid_y - 5, knob_x, bar_mid_y + 5], radius=5, fill=15)
-    draw_context.ellipse([knob_x - 10, bar_mid_y - 10, knob_x + 10, bar_mid_y + 10], fill=12, outline=252, width=2)
+    length_label = f"LENGTH {format_milliseconds(clamped_duration)}"
+    meta_display = f"{track_extra_meta}  |  {length_label}" if track_extra_meta else f"{page_tag or 'READY'}  |  {length_label}"
+    safe_meta = truncate_line_with_ellipsis(draw_context, meta_display.upper(), font_meta, text_width)
+    draw_context.text((text_left, cursor_y + card_height - 44), safe_meta, font=font_meta, fill=75)
 
     return cursor_y + card_height + (16 if is_landscape else 18)
 
@@ -623,8 +602,7 @@ def render_spotify_lyrics_frame(
     clamped_active = min(max(0, active_line_index), max(0, total_lines - 1))
     page_index = clamped_active // page_size if total_lines else 0
     total_pages = max(1, (total_lines + page_size - 1) // page_size) if total_lines else 1
-    pct_done = min(100, int(round((progress_ms / max(duration_ms, 1)) * 100)))
-    page_tag = f"STANZA {page_index + 1}/{total_pages} | CUE {clamped_active + 1}/{max(1, total_lines)}"
+    page_tag = f"STANZA {page_index + 1}/{total_pages} | LINE {clamped_active + 1}/{max(1, total_lines)}"
 
     cursor_y = _draw_track_hero_card(
         canvas=canvas,
@@ -636,7 +614,7 @@ def render_spotify_lyrics_frame(
         track_title=track_title,
         artist_name=artist_name,
         album_name=album_name,
-        track_extra_meta=track_extra_meta or f"{page_tag}  |  {pct_done}% DONE",
+        track_extra_meta=track_extra_meta or page_tag,
         progress_ms=progress_ms,
         duration_ms=duration_ms,
         page_tag=page_tag,
@@ -658,7 +636,7 @@ def render_spotify_lyrics_frame(
         status_notice=status_notice,
     )
 
-    # Step 4: Render larger 3-part footer telemetry readable from desk distance.
+    # Step 4: Render larger 3-part footer telemetry without battery-draining seek percentages.
     draw_context.line([(horizontal_margin, footer_top_y), (canvas_width - horizontal_margin, footer_top_y)], fill=180, width=2)
     footer_font = load_font(25 if is_landscape else 26, "mono")
     footer_italic = load_font(27 if is_landscape else 29, "serif_italic")
@@ -671,7 +649,7 @@ def render_spotify_lyrics_frame(
         next_line_text = "Tap Kindle screen anytime to exit"
 
     left_footer = f"STANZA {page_index + 1}/{total_pages}"
-    right_footer = f"CUE {clamped_active + 1}/{max(1, total_lines)} • {pct_done}%"
+    right_footer = f"LINE {clamped_active + 1}/{max(1, total_lines)}"
     draw_context.text((horizontal_margin, footer_top_y + 18), left_footer, font=footer_font, fill=65)
 
     right_box = draw_context.textbbox((0, 0), right_footer, font=footer_font)
@@ -695,7 +673,7 @@ def render_spotify_lyrics_frame(
         upright_canvas=canvas,
         orientation=orientation,
         delta_signature=delta_signature,
-        recommended_poll_ms=800 if is_playing else 4000,
+        recommended_poll_ms=8000 if is_playing else 20000,
         full_refresh_recommended=page_flipped,
     )
 

@@ -75,6 +75,7 @@ def test_spotify_lyrics_frame_dimensions_and_delta_hash() -> None:
         assert opened_image.size == (DEFAULT_WIDTH, DEFAULT_HEIGHT)
         assert opened_image.mode == "L"
 
+    assert frame_early.recommended_poll_ms >= 5000
     assert frame_early.content_hash == frame_same_line.content_hash
     assert frame_early.content_hash != frame_next_minute.content_hash
     assert frame_next_minute.content_hash != frame_next_line.content_hash
