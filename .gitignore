@@ -5,6 +5,7 @@
 # Downloaded third-party Kindle binaries and staging folders (reproducible via scripts/prepare_kindle_staging.py)
 kindle_downloads/
 kindle_staging/
+kindle_library_backup/
 
 # Runtime user data (uploaded PDFs, PNGs, cached lyrics, OAuth tokens)
 data/

@@ -122,6 +122,8 @@ def build_staging_bundles() -> None:
     desk_hub_dir = stage_2_dir / "desk_hub"
     client_source_dir = PROJECT_ROOT / "kindle_client"
     for script_name in (
+        "desk_os.lua",
+        "desk_os_launcher.sh",
         "desk_hub_pull.sh",
         "desk_hub_clock.sh",
         "desk_lamp.sh",
@@ -136,13 +138,13 @@ def build_staging_bundles() -> None:
         copy_with_lf_endings(client_source_dir / script_name, desk_hub_dir / script_name)
 
     stage_desk_hub_fonts(desk_hub_dir / "fonts")
+    stage_desk_hub_fonts(stage_2_dir / "koreader" / "fonts" / "desk_hub")
     write_standalone_spotify_auth(desk_hub_dir, settings)
 
     lan_ip = detect_local_lan_ip()
     config_text = (
         "# Auto-generated Kindle Desk Hub configuration\n"
         f'SERVER_URL="http://{lan_ip}:{settings.port}"\n'
-        'BRIGHTNESS_LEVEL="12"\n'
     )
     (desk_hub_dir / "config.sh").write_bytes(config_text.encode("utf-8"))
 

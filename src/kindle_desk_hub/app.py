@@ -593,6 +593,25 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/kindle/client/{script_name}", response_class=PlainTextResponse)
+    def serve_kindle_client_script(script_name: str) -> PlainTextResponse:
+        """Serve Kindle client Lua/shell files over Wi-Fi so updates avoid slow USB Drive Mode."""
+        safe_name = sanitize_filename(script_name)
+        allowed_scripts = {
+            "desk_os.lua",
+            "desk_os_launcher.sh",
+            "desk_hub_touch.lua",
+            "desk_hub_standalone.lua",
+            "desk_hub_pull.sh",
+        }
+        if safe_name not in allowed_scripts:
+            raise HTTPException(status_code=404, detail="Client script not found.")
+        script_path = resolved_settings.project_root / "kindle_client" / safe_name
+        if not script_path.is_file():
+            raise HTTPException(status_code=404, detail="Client script missing on disk.")
+        lf_text = script_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        return PlainTextResponse(content=lf_text, headers={"Cache-Control": "no-store"})
+
     @app.post("/api/pngs/upload")
     async def upload_hosted_png(
         file: UploadFile = File(...),

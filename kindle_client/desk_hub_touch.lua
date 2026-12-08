@@ -1,7 +1,5 @@
 -- Kindle Desk Hub - Non-blocking Touchscreen & Power-Button Exit Detector
--- Uses KOReader's libfbink_input.so.1 + POSIX poll() via LuaJIT FFI.
--- Exits cleanly on finger tap release (BTN_TOUCH == 0) or Power/Home press.
--- Never sleeps during init() so UI draws immediately on launch.
+-- Supports both BTN_TOUCH/ABS_MT lift AND PW3 zForce EV_ABS quiet-lift fallback.
 
 local ffi = require("ffi")
 local bit = require("bit")
@@ -17,6 +15,7 @@ M.owned_fds = {}
 M.pollfds = nil
 M.nfds = 0
 M.ignore_until = 0
+M.saw_touch_at = nil
 M.ev_size = ffi.sizeof("struct input_event")
 M.ev_buf = ffi.new("struct input_event[32]")
 
@@ -49,6 +48,7 @@ function M.init(startup_grace_sec)
     M.close()
     M.fds = {}
     M.owned_fds = {}
+    M.saw_touch_at = nil
 
     local ok_scan, FBInkInput = pcall(ffi.loadlib, "fbink_input", 1)
     if ok_scan and FBInkInput and FBInkInput.fbink_input_scan ~= nil then
@@ -78,10 +78,9 @@ function M.init(startup_grace_sec)
         end
     end
 
-    -- Fallback directly to standard Kindle PW3 event nodes if scan yielded nothing
     if #M.fds == 0 then
         local nonblock_flags = bit.bor(C.O_RDONLY, C.O_NONBLOCK)
-        for _, path in ipairs({ "/dev/input/event0", "/dev/input/event1", "/dev/input/event2" }) do
+        for _, path in ipairs({ "/dev/input/event1", "/dev/input/event0", "/dev/input/event2" }) do
             local fd = tonumber(C.open(path, nonblock_flags))
             if fd >= 0 then
                 table.insert(M.fds, fd)
@@ -104,6 +103,32 @@ function M.init(startup_grace_sec)
     M.ignore_until = now_sec() + (startup_grace_sec or 0.55)
 end
 
+function M.process_raw_events(events_list)
+    local cur = now_sec()
+    local tap_detected = false
+    for _, ev in ipairs(events_list) do
+        if ev.type == C.EV_KEY and ev.code == C.BTN_TOUCH and ev.value == 0 then
+            tap_detected = true
+        elseif ev.type == C.EV_ABS and ev.code == C.ABS_MT_TRACKING_ID and ev.value == -1 then
+            tap_detected = true
+        elseif ev.type == C.EV_ABS and ev.code == C.ABS_PRESSURE and ev.value == 0 then
+            tap_detected = true
+        elseif ev.type == C.EV_KEY and (ev.code == 116 or ev.code == 102) and ev.value == 1 then
+            tap_detected = true
+        elseif (ev.type == C.EV_KEY and ev.code == C.BTN_TOUCH and ev.value == 1)
+            or (ev.type == C.EV_ABS and (ev.code == C.ABS_MT_POSITION_X or ev.code == C.ABS_MT_POSITION_Y)) then
+            if cur >= M.ignore_until then
+                M.saw_touch_at = cur
+            end
+        end
+    end
+    if tap_detected and cur >= M.ignore_until then
+        M.saw_touch_at = nil
+        return true
+    end
+    return false
+end
+
 function M.check_tap(timeout_ms)
     if M.nfds == 0 or M.pollfds == nil then
         if timeout_ms and timeout_ms > 0 then
@@ -114,11 +139,16 @@ function M.check_tap(timeout_ms)
 
     local wait_ms = timeout_ms or 0
     local ready = C.poll(M.pollfds, M.nfds, wait_ms)
+    local cur = now_sec()
     if ready <= 0 then
+        if M.saw_touch_at and (cur - M.saw_touch_at) >= 0.14 then
+            M.saw_touch_at = nil
+            return true
+        end
         return false
     end
 
-    local tap_detected = false
+    local collected = {}
     for i = 0, M.nfds - 1 do
         local revents = M.pollfds[i].revents
         if bit.band(revents, C.POLLIN) ~= 0 then
@@ -131,26 +161,17 @@ function M.check_tap(timeout_ms)
                 local n_events = math.floor(bytes_read / M.ev_size)
                 for j = 0, n_events - 1 do
                     local ev = M.ev_buf[j]
-                    if ev.type == C.EV_KEY and ev.code == C.BTN_TOUCH and ev.value == 0 then
-                        tap_detected = true
-                    elseif ev.type == C.EV_ABS and ev.code == C.ABS_MT_TRACKING_ID and ev.value == -1 then
-                        tap_detected = true
-                    elseif ev.type == C.EV_KEY and (ev.code == 116 or ev.code == 102) and ev.value == 1 then
-                        tap_detected = true
-                    end
+                    table.insert(collected, { type = tonumber(ev.type), code = tonumber(ev.code), value = tonumber(ev.value) })
                 end
             end
         end
     end
 
-    if tap_detected and now_sec() < M.ignore_until then
-        return false
-    end
-    return tap_detected
+    return M.process_raw_events(collected)
 end
 
 function M.wait_ms(total_ms)
-    local slice_ms = 60
+    local slice_ms = 50
     local elapsed = 0
     while elapsed < total_ms do
         local step = math.min(slice_ms, total_ms - elapsed)
@@ -170,6 +191,7 @@ function M.close()
     M.fds = {}
     M.pollfds = nil
     M.nfds = 0
+    M.saw_touch_at = nil
 end
 
 return M

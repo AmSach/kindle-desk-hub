@@ -69,79 +69,23 @@ def build_scriptlet_file(
 
 
 def generate_all_scriptlets(documents_dir: Path) -> list[Path]:
-    """Generate 1-tap Kindle Library launchers for every Desk Hub mode and tool."""
+    """Generate clean, minimal 1-tap Kindle Library launchers centered around unified Desk OS."""
     specs = [
         (
-            "Spotify Lyrics.sh",
-            "Spotify Lyrics",
+            "Desk OS.sh",
+            "Desk OS",
+            "DeskHub",
+            "UNIFIED HUB",
+            "Clock, Spotify, Board, Lamp, PDF, Rotate & Bright",
+            "exec sh /mnt/us/desk_hub/desk_os_launcher.sh clock",
+        ),
+        (
+            "Spotify Desk.sh",
+            "Spotify Desk",
             "DeskHub",
             "LIVE LYRICS",
-            "Realtime Spotify lyrics + clock on Wi-Fi",
-            "exec sh /mnt/us/desk_hub/desk_hub_pull.sh spotify",
-        ),
-        (
-            "Table Clock.sh",
-            "Table Clock",
-            "DeskHub",
-            "DESK CLOCK",
-            "Oversized standby clock (works online or offline)",
-            "exec sh /mnt/us/desk_hub/desk_hub_clock.sh",
-        ),
-        (
-            "Desk Lamp.sh",
-            "Desk Lamp",
-            "DeskHub",
-            "FRONT LIGHT",
-            "Pure white screen + 24/24 brightness (offline)",
-            "exec sh /mnt/us/desk_hub/desk_lamp.sh",
-        ),
-        (
-            "Leaderboard.sh",
-            "Leaderboard",
-            "DeskHub",
-            "SHOWCASE",
-            "Custom, GitHub Stars, or live JSON rankings",
-            "exec sh /mnt/us/desk_hub/desk_hub_pull.sh leaderboard",
-        ),
-        (
-            "Hosted PNGs.sh",
-            "Hosted PNGs",
-            "DeskHub",
-            "IMAGE HOST",
-            "Show uploaded PNGs or auto-slideshow from PC",
-            "exec sh /mnt/us/desk_hub/desk_hub_pull.sh png",
-        ),
-        (
-            "PC PDF Streamer.sh",
-            "PC PDF Stream",
-            "DeskHub",
-            "WI-FI PDF",
-            "View PC PDF pages wirelessly on Kindle",
-            "exec sh /mnt/us/desk_hub/desk_hub_pull.sh pdf",
-        ),
-        (
-            "Rotate Landscape.sh",
-            "Toggle Landscape",
-            "DeskHub",
-            "ORIENTATION",
-            "Switch Portrait <-> Landscape on PC hub",
-            "exec sh /mnt/us/desk_hub/toggle_orientation.sh",
-        ),
-        (
-            "Kindle Desk Hub.sh",
-            "Kindle Desk Hub",
-            "DeskHub",
-            "RESUME HUB",
-            "Resume whatever mode is active in Studio",
-            "exec sh /mnt/us/desk_hub/desk_hub_pull.sh",
-        ),
-        (
-            "Kindle Push Port 8080.sh",
-            "Wireless Receiver :8080",
-            "DeskHub",
-            "OPEN PORT 8080",
-            "Accepts direct PNG pushes from PC Studio",
-            "exec sh /mnt/us/desk_hub/desk_hub_push_launcher.sh",
+            "Open Desk OS straight into live Spotify lyrics",
+            "exec sh /mnt/us/desk_hub/desk_os_launcher.sh spotify",
         ),
         (
             "KOReader.sh",
@@ -150,6 +94,14 @@ def generate_all_scriptlets(documents_dir: Path) -> list[Path]:
             "BOOKS & PDF",
             "EPUB, PDF & Wireless OPDS Library",
             "exec sh /mnt/us/desk_hub/koreader_launcher.sh",
+        ),
+        (
+            "Kindle Push Port 8080.sh",
+            "Wireless Receiver :8080",
+            "DeskHub",
+            "OPEN PORT 8080",
+            "Accepts direct PNG pushes from PC Studio",
+            "exec sh /mnt/us/desk_hub/desk_hub_push_launcher.sh",
         ),
         (
             "Kindle SSH 2222.sh",
