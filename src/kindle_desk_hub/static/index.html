@@ -105,18 +105,19 @@
             <input id="spotifySpDc" type="password" placeholder="AQA... (falls back to LRCLIB if empty)" autocomplete="off" />
           </label>
           <label class="field">
-            <span>Spotify Client ID (for auto-refresh OAuth)</span>
+            <span>Spotify Client ID (PKCE / OAuth - no secret needed)</span>
             <input id="spotifyClientId" type="text" placeholder="32-char Spotify app client id" autocomplete="off" />
           </label>
           <label class="field">
-            <span>Spotify Client Secret</span>
-            <input id="spotifyClientSecret" type="password" placeholder="Spotify app client secret" autocomplete="off" />
+            <span>Spotify Client Secret (optional with PKCE)</span>
+            <input id="spotifyClientSecret" type="password" placeholder="Optional" autocomplete="off" />
           </label>
         </div>
 
         <div class="action-row">
           <button id="saveSpotifyBtn" class="btn-primary" type="button">Save Spotify Settings</button>
           <a id="spotifyOAuthLink" class="btn-secondary" href="/api/spotify/login">Connect via Spotify OAuth</a>
+          <a class="btn-ghost" href="/api/spotify/kindle-auth" download="spotify_auth.json">Download spotify_auth.json for Kindle</a>
           <span class="hint-mono" id="spotifyRedirectHint">Redirect URI: http://127.0.0.1:8787/api/spotify/callback</span>
         </div>
       </article>

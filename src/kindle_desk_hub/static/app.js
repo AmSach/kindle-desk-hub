@@ -84,6 +84,9 @@ async function loadStatus() {
   if (data.kindle_connected) {
     liveDot.className = "status-dot online";
     connLabel.textContent = `Kindle synced ${data.kindle_last_poll_age_s}s ago`;
+  } else if (data.firewall_port_open === false) {
+    liveDot.className = "status-dot idle";
+    connLabel.textContent = "Firewall blocks :8787 (Run Allow_Firewall_Port_8787.bat)";
   } else {
     liveDot.className = "status-dot idle";
     connLabel.textContent = data.kindle_last_poll_age_s !== null
@@ -422,13 +425,19 @@ function bindEvents() {
   });
 
   document.getElementById("discoverKindleBtn").addEventListener("click", async () => {
-    document.getElementById("pushFeedback").textContent = "Scanning local Wi-Fi for Kindle :8080...";
-    const res = await apiJson("/api/kindle/discover", { method: "POST" });
-    if (res.found && res.kindle_ip) {
-      document.getElementById("kindleIpInput").value = res.kindle_ip;
+    const feedback = document.getElementById("pushFeedback");
+    feedback.textContent = "Scanning local Wi-Fi for Kindle :8080...";
+    try {
+      const res = await apiJson("/api/kindle/discover", { method: "POST" });
+      if (res.found && res.kindle_ip) {
+        document.getElementById("kindleIpInput").value = res.kindle_ip;
+      }
+      feedback.textContent = res.message;
+      showToast(res.found ? `Found Kindle at ${res.kindle_ip}` : "No :8080 receiver found yet");
+    } catch (err) {
+      feedback.textContent = `Scan failed: ${err.message}`;
+      showToast("LAN scan error");
     }
-    document.getElementById("pushFeedback").textContent = res.message;
-    showToast(res.found ? `Found Kindle at ${res.kindle_ip}` : "No :8080 receiver found yet");
   });
 
   wireDropzone("pngDropzone", "pngFileInput", "/api/pngs/upload", loadStatus);

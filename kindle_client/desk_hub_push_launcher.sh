@@ -44,7 +44,7 @@ else
     /usr/bin/curl -fsS --connect-timeout 2 --max-time 4 -X POST "${SERVER_URL}/api/kindle/register?port=${PUSH_PORT}&ip=${KINDLE_IP}" >/dev/null 2>&1 || true
 fi
 
-"${FBINK_BIN}" -q -f -c -m -M "Push Receiver Ready: http://${KINDLE_IP}:${PUSH_PORT}/display"
+"${FBINK_BIN}" -q -f -c -m -M "Push Receiver Ready: http://${KINDLE_IP}:${PUSH_PORT}/display  (Tap screen to exit)"
 
 cd "${KOREADER_DIR}" || exit 1
 export LD_LIBRARY_PATH="${KOREADER_DIR}/libs:${LD_LIBRARY_PATH:-}"

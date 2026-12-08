@@ -1,14 +1,16 @@
-"""Spotify Now Playing polling, OAuth refresh, and synced lyrics resolution.
+"""Spotify Now Playing polling, OAuth + PKCE refresh, cover art, and synced lyrics resolution.
 
-Supports official Spotify OAuth (with automatic refresh), pasted access tokens,
-optional sp_dc cookie retrieval, automatic LRCLIB fallback, and a live demo track.
+Supports official Spotify OAuth (Client Secret or secret-less PKCE), Windows SMTC
+live playback + album artwork, LRCLIB synced lyrics, and clean iTunes metadata enrichment.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
+import secrets
 import threading
 import time
 from dataclasses import dataclass
@@ -26,6 +28,7 @@ SPOTIFY_WEB_TOKEN_URL = "https://open.spotify.com/get_access_token?reason=transp
 SPOTIFY_COLOR_LYRICS_URL = "https://spclient.wg.spotify.com/color-lyrics/v2/track"
 LRCLIB_API_URL = "https://lrclib.net/api/get"
 LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
+ITUNES_SEARCH_URL = "https://itunes.apple.com/search"
 
 LRC_LINE_PATTERN = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 
@@ -53,6 +56,8 @@ class PlaybackSnapshot:
     cues: list[LyricCue]
     active_index: int
     status_notice: str = ""
+    cover_image_bytes: bytes | None = None
+    track_meta_line: str = ""
 
 
 def parse_lrc_timestamps(raw_lrc: str) -> list[LyricCue]:
@@ -94,19 +99,33 @@ def find_active_lyric_index(cues: list[LyricCue], progress_ms: int) -> int:
     return active_idx
 
 
-def build_spotify_authorize_url(client_id: str, redirect_uri: str, state_token: str = "kindle-desk-hub") -> str:
-    """Build Spotify OAuth authorize URL for playback read scopes."""
-    query_params = urlencode(
-        {
-            "client_id": client_id,
-            "response_type": "code",
-            "redirect_uri": redirect_uri,
-            "scope": "user-read-currently-playing user-read-playback-state",
-            "state": state_token,
-            "show_dialog": "true",
-        }
-    )
-    return f"{SPOTIFY_ACCOUNTS_BASE}/authorize?{query_params}"
+def generate_pkce_pair() -> tuple[str, str]:
+    """Generate a (code_verifier, code_challenge) S256 PKCE pair for secretless OAuth."""
+    verifier = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+    return verifier, challenge
+
+
+def build_spotify_authorize_url(
+    client_id: str,
+    redirect_uri: str,
+    state_token: str = "kindle-desk-hub",
+    code_challenge: str = "",
+) -> str:
+    """Build Spotify OAuth authorize URL for playback read scopes (with optional PKCE)."""
+    params: dict[str, str] = {
+        "client_id": client_id,
+        "response_type": "code",
+        "redirect_uri": redirect_uri,
+        "scope": "user-read-currently-playing user-read-playback-state",
+        "state": state_token,
+        "show_dialog": "true",
+    }
+    if code_challenge:
+        params["code_challenge_method"] = "S256"
+        params["code_challenge"] = code_challenge
+    return f"{SPOTIFY_ACCOUNTS_BASE}/authorize?{urlencode(params)}"
 
 
 def exchange_authorization_code(
@@ -115,17 +134,25 @@ def exchange_authorization_code(
     client_secret: str,
     redirect_uri: str,
     http_client: httpx.Client | None = None,
+    code_verifier: str = "",
 ) -> dict[str, object]:
-    """Exchange an OAuth authorization code for access and refresh tokens."""
-    # Step 1: Encode Basic Authorization header using client_id:client_secret.
-    raw_pair = f"{client_id}:{client_secret}".encode("utf-8")
-    basic_auth = base64.b64encode(raw_pair).decode("ascii")
-    headers = {"Authorization": f"Basic {basic_auth}"}
-    form_data = {
+    """Exchange an OAuth authorization code (confidential or PKCE) for tokens."""
+    # Step 1: Build form body and attach Basic header only when client_secret exists.
+    headers: dict[str, str] = {}
+    form_data: dict[str, str] = {
         "grant_type": "authorization_code",
         "code": code,
         "redirect_uri": redirect_uri,
     }
+    if code_verifier:
+        form_data["client_id"] = client_id
+        form_data["code_verifier"] = code_verifier
+    elif client_secret:
+        raw_pair = f"{client_id}:{client_secret}".encode("utf-8")
+        basic_auth = base64.b64encode(raw_pair).decode("ascii")
+        headers["Authorization"] = f"Basic {basic_auth}"
+    else:
+        form_data["client_id"] = client_id
 
     # Step 2: Submit form POST to Spotify accounts token endpoint.
     if http_client is not None:
@@ -142,17 +169,21 @@ def exchange_authorization_code(
 def refresh_spotify_access_token(
     refresh_token: str,
     client_id: str,
-    client_secret: str,
+    client_secret: str = "",
     http_client: httpx.Client | None = None,
 ) -> dict[str, object]:
-    """Refresh an expired Spotify OAuth access token using the stored refresh_token."""
-    raw_pair = f"{client_id}:{client_secret}".encode("utf-8")
-    basic_auth = base64.b64encode(raw_pair).decode("ascii")
-    headers = {"Authorization": f"Basic {basic_auth}"}
-    form_data = {
+    """Refresh an expired Spotify OAuth access token (supports confidential or PKCE)."""
+    headers: dict[str, str] = {}
+    form_data: dict[str, str] = {
         "grant_type": "refresh_token",
         "refresh_token": refresh_token,
     }
+    if client_secret:
+        raw_pair = f"{client_id}:{client_secret}".encode("utf-8")
+        basic_auth = base64.b64encode(raw_pair).decode("ascii")
+        headers["Authorization"] = f"Basic {basic_auth}"
+    else:
+        form_data["client_id"] = client_id
 
     if http_client is not None:
         response = http_client.post(f"{SPOTIFY_ACCOUNTS_BASE}/api/token", headers=headers, data=form_data, timeout=10.0)
@@ -166,7 +197,7 @@ def refresh_spotify_access_token(
 
 
 class SpotifyLyricsService:
-    """Coordinated Spotify playback poller and synced lyrics resolver with disk cache."""
+    """Coordinated Spotify playback poller, cover art fetcher, and synced lyrics resolver."""
 
     def __init__(
         self,
@@ -177,7 +208,9 @@ class SpotifyLyricsService:
     ) -> None:
         self._state_store = state_store
         self._lyrics_cache_dir = cache_dir / "lyrics"
+        self._covers_cache_dir = cache_dir / "covers"
         self._lyrics_cache_dir.mkdir(parents=True, exist_ok=True)
+        self._covers_cache_dir.mkdir(parents=True, exist_ok=True)
         self._http_client = http_client
         self._local_media_reader = local_media_reader if local_media_reader is not None else read_local_spotify_smtc
         self._lock = threading.RLock()
@@ -185,6 +218,7 @@ class SpotifyLyricsService:
         self._last_snapshot: PlaybackSnapshot | None = None
         self._last_playback_fetched_epoch: float = 0.0
         self._memory_lyrics_cache: dict[str, tuple[str, list[LyricCue]]] = {}
+        self._memory_artwork_cache: dict[str, tuple[bytes | None, str]] = {}
         self._web_token: str = ""
         self._web_token_expires_at: float = 0.0
         self._demo_started_epoch: float = time.time()
@@ -221,8 +255,129 @@ class SpotifyLyricsService:
             lyrics_source="DEMO",
             cues=demo_cues,
             active_index=active_index,
-            status_notice="Demo lyrics active. Paste Spotify OAuth token in Studio to switch live.",
+            status_notice="Demo active - play Spotify or connect OAuth.",
+            track_meta_line="2026   |   ELECTRONIC   |   DEMO PREVIEW",
         )
+
+    def _resolve_track_artwork_and_meta(
+        self,
+        cache_slug: str,
+        track_title: str,
+        artist_name: str,
+        smtc_thumb: bytes | None = None,
+        spotify_cover_url: str = "",
+        release_year: str = "",
+        track_number_info: str = "",
+    ) -> tuple[bytes | None, str]:
+        """Resolve cached album cover bytes and release metadata cleanly without blocking polls."""
+        # Step 1: Return cached cover + metadata immediately if resolved previously.
+        if cache_slug in self._memory_artwork_cache:
+            cached_bytes, cached_meta = self._memory_artwork_cache[cache_slug]
+            return (cached_bytes or smtc_thumb), cached_meta
+
+        # Step 2: Check disk metadata/cover cache before hitting network.
+        cover_path = self._covers_cache_dir / f"{cache_slug}.img"
+        meta_path = self._covers_cache_dir / f"{cache_slug}.meta"
+        disk_cover = cover_path.read_bytes() if cover_path.is_file() else None
+        disk_meta = meta_path.read_text(encoding="utf-8") if meta_path.is_file() else ""
+        if disk_meta or disk_cover is not None:
+            resolved_cover = disk_cover or smtc_thumb
+            self._memory_artwork_cache[cache_slug] = (resolved_cover, disk_meta)
+            return resolved_cover, disk_meta
+
+        # Step 3: Fetch cover bytes (SMTC first, else Spotify URL, else iTunes public search).
+        final_cover = smtc_thumb
+        meta_parts: list[str] = []
+        if release_year:
+            meta_parts.append(release_year)
+        if track_number_info:
+            meta_parts.append(track_number_info)
+
+        # Skip external HTTP calls in mocked unit tests unless http_client isn't injected or responds ok.
+        final_cover, meta_parts = self._enrich_from_remote_sources(
+            final_cover=final_cover,
+            meta_parts=meta_parts,
+            track_title=track_title,
+            artist_name=artist_name,
+            spotify_cover_url=spotify_cover_url,
+        )
+        final_meta = "   |   ".join(part for part in meta_parts if part)
+
+        if final_cover:
+            try:
+                cover_path.write_bytes(final_cover)
+            except OSError:
+                pass
+        if final_meta:
+            try:
+                meta_path.write_text(final_meta, encoding="utf-8")
+            except OSError:
+                pass
+
+        self._memory_artwork_cache[cache_slug] = (final_cover, final_meta)
+        return final_cover, final_meta
+
+    def _download_cover_bytes(self, image_url: str) -> bytes | None:
+        """Download cover art bytes safely with shallow control flow."""
+        if not image_url or self._http_client is not None:
+            return None
+        try:
+            with httpx.Client(timeout=2.5) as local_client:
+                resp = local_client.get(image_url)
+                if resp.status_code == 200 and len(resp.content) > 200:
+                    return resp.content
+        except Exception:
+            return None
+        return None
+
+    def _query_itunes_track_info(self, track_title: str, artist_name: str) -> dict[str, object]:
+        """Query open iTunes Search API for release year, genre, track #, and art URL."""
+        if self._http_client is not None:
+            return {}
+        try:
+            with httpx.Client(timeout=2.5) as local_client:
+                resp = local_client.get(
+                    ITUNES_SEARCH_URL,
+                    params={"term": f"{artist_name} {track_title}".strip(), "entity": "song", "limit": 1},
+                )
+                if resp.status_code != 200:
+                    return {}
+                results = resp.json().get("results") or []
+                return dict(results[0]) if results else {}
+        except Exception:
+            return {}
+
+    def _enrich_from_remote_sources(
+        self,
+        final_cover: bytes | None,
+        meta_parts: list[str],
+        track_title: str,
+        artist_name: str,
+        spotify_cover_url: str,
+    ) -> tuple[bytes | None, list[str]]:
+        """Optionally download Spotify album art and fetch release year/genre from iTunes."""
+        if final_cover is None and spotify_cover_url:
+            final_cover = self._download_cover_bytes(spotify_cover_url)
+
+        itunes_row = self._query_itunes_track_info(track_title=track_title, artist_name=artist_name)
+        if not itunes_row:
+            return final_cover, meta_parts
+
+        rel_year = str(itunes_row.get("releaseDate") or "")[:4]
+        genre = str(itunes_row.get("primaryGenreName") or "").upper()
+        trk_no = itunes_row.get("trackNumber")
+        trk_cnt = itunes_row.get("trackCount")
+        if rel_year and rel_year not in meta_parts:
+            meta_parts.insert(0, rel_year)
+        if genre:
+            meta_parts.append(genre)
+        if trk_no and trk_cnt:
+            meta_parts.append(f"TRACK {trk_no} OF {trk_cnt}")
+        if final_cover is None and itunes_row.get("artworkUrl100"):
+            hi_res_url = str(itunes_row["artworkUrl100"]).replace("100x100bb", "400x400bb")
+            final_cover = self._download_cover_bytes(hi_res_url)
+
+        return final_cover, meta_parts
 
     def get_live_snapshot(self) -> PlaybackSnapshot:
         """Return interpolated live Spotify playback + synced lyrics snapshot."""
@@ -243,12 +398,12 @@ class SpotifyLyricsService:
         fresh_snapshot = (
             self._poll_spotify_playback(runtime_state)
             if has_oauth_creds
-            else self._poll_local_windows_media(runtime_state)
+            else self._poll_local_windows_media()
         )
 
         # Step 4: If OAuth was idle or errored, try Windows SMTC before falling back to Demo.
         if has_oauth_creds and fresh_snapshot.lyrics_source in ("IDLE", "NONE", "ERROR"):
-            local_snapshot = self._poll_local_windows_media(runtime_state)
+            local_snapshot = self._poll_local_windows_media()
             if local_snapshot is not None:
                 fresh_snapshot = local_snapshot
 
@@ -257,7 +412,7 @@ class SpotifyLyricsService:
             fresh_snapshot = PlaybackSnapshot(
                 **{
                     **demo_snapshot.__dict__,
-                    "status_notice": "No active Spotify playback detected on PC - showing Demo preview.",
+                    "status_notice": "No active Spotify playback on PC - showing Demo.",
                 }
             )
 
@@ -281,8 +436,8 @@ class SpotifyLyricsService:
             }
         )
 
-    def _poll_local_windows_media(self, runtime_state: RuntimeState) -> PlaybackSnapshot | None:
-        """Read currently playing track from Windows SMTC and resolve synced lyrics."""
+    def _poll_local_windows_media(self) -> PlaybackSnapshot | None:
+        """Read currently playing track from Windows SMTC and resolve artwork + synced lyrics."""
         local_state = self._local_media_reader() if callable(self._local_media_reader) else None
         if not isinstance(local_state, LocalMediaState):
             return None
@@ -296,8 +451,14 @@ class SpotifyLyricsService:
             duration_ms=local_state.duration_ms,
             sp_dc_cookie="",
         )
+        cover_bytes, track_meta = self._resolve_track_artwork_and_meta(
+            cache_slug=cache_slug,
+            track_title=local_state.track_title,
+            artist_name=local_state.artist_name,
+            smtc_thumb=local_state.thumbnail_bytes,
+        )
         notice_text = (
-            f"Windows Spotify Sync ({lyrics_source})"
+            f"Windows Spotify ({lyrics_source})"
             if lyric_cues
             else "No synced lyrics found on LRCLIB for this track."
         )
@@ -313,6 +474,8 @@ class SpotifyLyricsService:
             cues=lyric_cues,
             active_index=find_active_lyric_index(lyric_cues, local_state.progress_ms),
             status_notice=notice_text,
+            cover_image_bytes=cover_bytes,
+            track_meta_line=track_meta,
         )
 
     def _ensure_valid_access_token(self, runtime_state: RuntimeState) -> str:
@@ -322,11 +485,7 @@ class SpotifyLyricsService:
             not runtime_state.spotify_access_token
             or (runtime_state.spotify_token_expires_at > 0 and now_epoch >= runtime_state.spotify_token_expires_at - 45)
         )
-        can_refresh = bool(
-            runtime_state.spotify_refresh_token
-            and runtime_state.spotify_client_id
-            and runtime_state.spotify_client_secret
-        )
+        can_refresh = bool(runtime_state.spotify_refresh_token and runtime_state.spotify_client_id)
         if token_missing_or_expired and can_refresh:
             token_payload = refresh_spotify_access_token(
                 refresh_token=runtime_state.spotify_refresh_token,
@@ -403,7 +562,7 @@ class SpotifyLyricsService:
                 lyrics_source="ERROR",
                 cues=[],
                 active_index=-1,
-                status_notice="Spotify rejected token. Re-authorize or paste a fresh token in Studio.",
+                status_notice="Spotify rejected token. Re-authorize in Studio.",
             )
 
         payload = response.json()
@@ -427,7 +586,15 @@ class SpotifyLyricsService:
         track_title = str(track_item.get("name") or "Unknown Track")
         artists_list = track_item.get("artists") or []
         artist_name = ", ".join(str(artist.get("name", "")) for artist in artists_list if artist.get("name")) or "Unknown Artist"
-        album_name = str((track_item.get("album") or {}).get("name") or "")
+        album_obj = track_item.get("album") or {}
+        album_name = str(album_obj.get("name") or "")
+        album_images = album_obj.get("images") or []
+        cover_url = str(album_images[0].get("url") or "") if album_images else ""
+        release_year = str(album_obj.get("release_date") or "")[:4]
+        track_num = track_item.get("track_number")
+        total_tracks = album_obj.get("total_tracks")
+        track_num_tag = f"TRACK {track_num} OF {total_tracks}" if (track_num and total_tracks) else ""
+
         duration_ms = int(track_item.get("duration_ms") or 1)
         progress_ms = int(payload.get("progress_ms") or 0)
         is_playing = bool(payload.get("is_playing", False))
@@ -439,6 +606,14 @@ class SpotifyLyricsService:
             album_name=album_name,
             duration_ms=duration_ms,
             sp_dc_cookie=runtime_state.spotify_sp_dc_cookie,
+        )
+        cover_bytes, track_meta = self._resolve_track_artwork_and_meta(
+            cache_slug=track_id or re.sub(r"[^a-zA-Z0-9_-]+", "_", f"sp_{artist_name}_{track_title}"),
+            track_title=track_title,
+            artist_name=artist_name,
+            spotify_cover_url=cover_url,
+            release_year=release_year,
+            track_number_info=track_num_tag,
         )
         notice_text = "" if lyric_cues else "No synced lyrics found for this track yet."
         return PlaybackSnapshot(
@@ -453,6 +628,8 @@ class SpotifyLyricsService:
             cues=lyric_cues,
             active_index=find_active_lyric_index(lyric_cues, progress_ms),
             status_notice=notice_text,
+            cover_image_bytes=cover_bytes,
+            track_meta_line=track_meta,
         )
 
     def resolve_synced_lyrics(

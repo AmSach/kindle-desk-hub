@@ -140,8 +140,8 @@ def test_table_clock_renders_portrait_and_landscape_with_minute_hash() -> None:
 
 
 def test_paged_lyrics_blocks_flash_only_on_page_flip() -> None:
-    """Lyrics render in 5-line portrait or 4-line landscape blocks, refreshing cleanly on page flip."""
-    lines = [f"Lyric line number {idx + 1}" for idx in range(10)]
+    """Lyrics render in 6-line portrait or 5-line landscape blocks, refreshing cleanly on page flip."""
+    lines = [f"Lyric line number {idx + 1}" for idx in range(12)]
 
     portrait_line_0 = render_spotify_lyrics_frame(
         track_title="Paged Song",
@@ -156,7 +156,7 @@ def test_paged_lyrics_blocks_flash_only_on_page_flip() -> None:
         orientation="portrait",
         current_time_text="2:10 AM",
     )
-    portrait_line_2 = render_spotify_lyrics_frame(
+    portrait_line_3 = render_spotify_lyrics_frame(
         track_title="Paged Song",
         artist_name="Serif Artist",
         album_name="",
@@ -165,11 +165,11 @@ def test_paged_lyrics_blocks_flash_only_on_page_flip() -> None:
         is_playing=True,
         lyrics_source="LRCLIB",
         lyric_lines=lines,
-        active_line_index=2,
+        active_line_index=3,
         orientation="portrait",
         current_time_text="2:10 AM",
     )
-    portrait_line_5 = render_spotify_lyrics_frame(
+    portrait_line_6 = render_spotify_lyrics_frame(
         track_title="Paged Song",
         artist_name="Serif Artist",
         album_name="",
@@ -178,11 +178,11 @@ def test_paged_lyrics_blocks_flash_only_on_page_flip() -> None:
         is_playing=True,
         lyrics_source="LRCLIB",
         lyric_lines=lines,
-        active_line_index=5,
+        active_line_index=6,
         orientation="portrait",
         current_time_text="2:10 AM",
     )
-    landscape_line_4 = render_spotify_lyrics_frame(
+    landscape_line_5 = render_spotify_lyrics_frame(
         track_title="Paged Song",
         artist_name="Serif Artist",
         album_name="",
@@ -191,15 +191,15 @@ def test_paged_lyrics_blocks_flash_only_on_page_flip() -> None:
         is_playing=True,
         lyrics_source="LRCLIB",
         lyric_lines=lines,
-        active_line_index=4,
+        active_line_index=5,
         orientation="landscape_right",
         current_time_text="2:10 AM",
     )
 
     assert portrait_line_0.full_refresh_recommended is True
-    assert portrait_line_2.full_refresh_recommended is False
-    assert portrait_line_5.full_refresh_recommended is True
-    assert landscape_line_4.full_refresh_recommended is True
+    assert portrait_line_3.full_refresh_recommended is False
+    assert portrait_line_6.full_refresh_recommended is True
+    assert landscape_line_5.full_refresh_recommended is True
 
 
 def test_hosted_png_conversion_contain_and_cover(tmp_path: Path) -> None:

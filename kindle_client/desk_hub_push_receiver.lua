@@ -1,11 +1,14 @@
 -- Kindle Desk Hub - Direct Wireless Push Receiver (Port 8080)
--- Runs on Kindle PW3 using KOReader's bundled LuaJIT + LuaSocket.
+-- Runs on Kindle PW3 using KOReader's bundled LuaJIT + LuaSocket + Tap-to-Exit.
 -- Accepts POST /display (raw PNG bytes) and POST /brightness?level=N.
 
-package.path = "common/?.lua;" .. package.path
-package.cpath = "common/?.so;" .. package.cpath
+package.path = "/mnt/us/desk_hub/?.lua;common/?.lua;frontend/?.lua;ffi/?.lua;" .. package.path
+package.cpath = "common/?.so;/usr/lib/lua/?.so;" .. package.cpath
+
+require("setupkoenv")
 
 local socket = require("socket")
+local touch = require("desk_hub_touch")
 
 local LISTEN_PORT = tonumber(os.getenv("DESK_HUB_PUSH_PORT") or "8080")
 local FBINK_BIN = "/var/tmp/fbink"
@@ -108,12 +111,20 @@ local function handle_request(client)
     client:close()
 end
 
+touch.init(0.45)
+
 local server = assert(socket.bind("0.0.0.0", LISTEN_PORT))
-server:settimeout(1)
+server:settimeout(0.08)
 
 while true do
     local client = server:accept()
     if client then
         pcall(handle_request, client)
     end
+    if touch.check_tap(20) then
+        break
+    end
 end
+
+server:close()
+touch.close()

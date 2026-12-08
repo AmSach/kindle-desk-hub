@@ -424,6 +424,8 @@ textarea:focus {
   font-size: 14px;
   font-weight: 600;
   padding: 10px 16px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   display: inline-flex;
   align-items: center;

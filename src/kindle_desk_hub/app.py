@@ -37,6 +37,7 @@ from kindle_desk_hub.spotify_lyrics import (
     SpotifyLyricsService,
     build_spotify_authorize_url,
     exchange_authorization_code,
+    generate_pkce_pair,
 )
 from kindle_desk_hub.state_store import DisplayMode, DisplayOrientation, RuntimeState, StateStore
 
@@ -106,6 +107,30 @@ class KindleTargetRequest(BaseModel):
     brightness_level: int | None = Field(default=None, ge=0, le=24)
 
 
+def _probe_firewall_rule_cached(app_obj: FastAPI, port: int) -> bool:
+    """Check cached Windows Firewall rule state for port 8787 without blocking UI polls."""
+    now_epoch = time.time()
+    last_check = float(getattr(app_obj.state, "fw_checked_at", 0.0) or 0.0)
+    if (now_epoch - last_check) < 15.0:
+        return bool(getattr(app_obj.state, "fw_open", True))
+
+    rule_open = True
+    try:
+        output = subprocess.check_output(
+            ["netsh", "advfirewall", "firewall", "show", "rule", f"name=Kindle Desk Hub Wireless Display ({port})"],
+            text=True,
+            stderr=subprocess.STDOUT,
+            timeout=2,
+        )
+        rule_open = "Enabled:" in output and "Yes" in output
+    except Exception:
+        rule_open = False
+
+    app_obj.state.fw_checked_at = now_epoch
+    app_obj.state.fw_open = rule_open
+    return rule_open
+
+
 def extract_client_ip(request: Request) -> str:
     """Resolve remote client IP from FastAPI request object."""
     if request.client and request.client.host:
@@ -141,13 +166,13 @@ async def discover_kindle_receiver_on_lan(port: int, lan_ip: str) -> str:
             if candidate != lan_ip and candidate not in candidates:
                 candidates.append(candidate)
 
-    # Step 2: Concurrently probe /health on candidate hosts with a tight 350ms timeout.
-    semaphore = asyncio.Semaphore(48)
+    # Step 2: Concurrently probe /health on candidate hosts with a tight 220ms timeout.
+    semaphore = asyncio.Semaphore(128)
 
     async def probe_host(client: httpx.AsyncClient, host_ip: str) -> str | None:
         async with semaphore:
             try:
-                resp = await client.get(f"http://{host_ip}:{port}/health", timeout=0.35)
+                resp = await client.get(f"http://{host_ip}:{port}/health", timeout=0.22)
                 return host_ip if (resp.status_code == 200 and "ok" in resp.text) else None
             except Exception:
                 return None
@@ -263,6 +288,8 @@ class HubFrameCoordinator:
             screen_height=self._settings.screen_height,
             orientation=runtime_state.display_orientation,
             clock_24h=runtime_state.clock_24h,
+            cover_image_bytes=snapshot.cover_image_bytes,
+            track_extra_meta=snapshot.track_meta_line,
         )
         details = {
             "track_title": snapshot.track_title,
@@ -436,6 +463,7 @@ def create_app(
             "frame_url": f"{base_url}/api/kindle/frame.png",
             "kindle_last_poll_age_s": poll_age_seconds,
             "kindle_connected": poll_age_seconds is not None and poll_age_seconds < 30.0,
+            "firewall_port_open": _probe_firewall_rule_cached(app, resolved_settings.port),
             "kindle_device_ip": runtime_state.kindle_device_ip,
             "kindle_push_port": runtime_state.kindle_push_port,
             "frame_details": frame_details,
@@ -748,31 +776,43 @@ def create_app(
 
     @app.get("/api/spotify/login")
     def start_spotify_oauth() -> RedirectResponse:
-        """Redirect browser to Spotify OAuth authorization screen."""
+        """Redirect browser to Spotify OAuth authorization screen (supports PKCE without secret)."""
         runtime_state = state_store.snapshot()
         if not runtime_state.spotify_client_id:
             raise HTTPException(status_code=400, detail="Set Spotify Client ID first before connecting.")
+        code_challenge = ""
+        if not runtime_state.spotify_client_secret:
+            verifier, challenge = generate_pkce_pair()
+            app.state.pkce_verifier = verifier
+            code_challenge = challenge
+        else:
+            app.state.pkce_verifier = ""
         auth_url = build_spotify_authorize_url(
             client_id=runtime_state.spotify_client_id,
             redirect_uri=resolved_settings.spotify_redirect_uri,
+            code_challenge=code_challenge,
         )
         return RedirectResponse(url=auth_url)
 
     @app.get("/api/spotify/callback")
     def handle_spotify_oauth_callback(code: str = "", error: str = "") -> RedirectResponse:
-        """Handle Spotify OAuth redirect and persist access/refresh tokens."""
+        """Handle Spotify OAuth redirect (confidential or PKCE) and persist tokens."""
         if error or not code:
             raise HTTPException(status_code=400, detail=f"Spotify OAuth failed: {error or 'missing code'}")
 
         runtime_state = state_store.snapshot()
-        if not runtime_state.spotify_client_id or not runtime_state.spotify_client_secret:
-            raise HTTPException(status_code=400, detail="Spotify Client ID and Client Secret are required.")
+        pkce_verifier = str(getattr(app.state, "pkce_verifier", "") or "")
+        if not runtime_state.spotify_client_id:
+            raise HTTPException(status_code=400, detail="Spotify Client ID is required.")
+        if not runtime_state.spotify_client_secret and not pkce_verifier:
+            raise HTTPException(status_code=400, detail="Spotify Client Secret or active PKCE session is required.")
 
         token_payload = exchange_authorization_code(
             code=code,
             client_id=runtime_state.spotify_client_id,
             client_secret=runtime_state.spotify_client_secret,
             redirect_uri=resolved_settings.spotify_redirect_uri,
+            code_verifier=pkce_verifier,
         )
         access_token = str(token_payload.get("access_token", ""))
         refresh_token = str(token_payload.get("refresh_token", runtime_state.spotify_refresh_token))
@@ -785,6 +825,25 @@ def create_app(
         )
         state_store.request_full_refresh()
         return RedirectResponse(url="/?spotify=connected")
+
+    @app.get("/api/spotify/kindle-auth")
+    def download_kindle_spotify_auth() -> Response:
+        """Download spotify_auth.json ready to drop into /mnt/us/desk_hub/ for standalone Kindle Wi-Fi."""
+        import json as json_mod
+
+        runtime_state = state_store.snapshot()
+        auth_payload = {
+            "client_id": runtime_state.spotify_client_id,
+            "client_secret": runtime_state.spotify_client_secret,
+            "access_token": runtime_state.spotify_access_token,
+            "refresh_token": runtime_state.spotify_refresh_token,
+            "expires_at": int(runtime_state.spotify_token_expires_at or 0),
+        }
+        return Response(
+            content=json_mod.dumps(auth_payload, indent=2),
+            media_type="application/json",
+            headers={"Content-Disposition": 'attachment; filename="spotify_auth.json"'},
+        )
 
     @app.get("/api/spotify/now-playing")
     def get_spotify_now_playing() -> dict[str, object]:
