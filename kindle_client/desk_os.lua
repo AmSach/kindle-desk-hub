@@ -297,15 +297,18 @@ end
 
 local function fast_tcp_ping(timeout_sec, force_probe)
     local now_s = os.time()
-    if not force_probe and PC_COOLDOWN_UNTIL > now_s then
+    if force_probe then
+        CACHED_WIFI_TS = 0
+        PC_COOLDOWN_UNTIL = 0
+    elseif PC_COOLDOWN_UNTIL > now_s then
         return false
     end
     local wifi_ip = read_wifi_ip(6)
-    if wifi_ip == "" then
+    if (not force_probe) and wifi_ip == "" then
         PC_COOLDOWN_UNTIL = now_s + 5
         return false
     end
-    local t = timeout_sec or 0.08
+    local t = timeout_sec or (force_probe and 0.8 or 0.25)
     if try_tcp_connect(SERVER_HOST, SERVER_PORT, t) then
         PC_FAIL_STREAK = 0
         PC_COOLDOWN_UNTIL = 0
@@ -326,7 +329,7 @@ local function fast_tcp_ping(timeout_sec, force_probe)
     end
     PC_FAIL_STREAK = PC_FAIL_STREAK + 1
     if PC_FAIL_STREAK >= 2 then
-        PC_COOLDOWN_UNTIL = now_s + 14
+        PC_COOLDOWN_UNTIL = now_s + 12
     end
     return false
 end
@@ -334,27 +337,45 @@ end
 local function http_fetch(req_url, method, headers, body, timeout_sec)
     local chunks = {}
     local is_https = req_url:sub(1, 5) == "https"
+    local req_hdrs = {}
+    local has_ct = false
+    for k, v in pairs(headers or {}) do
+        req_hdrs[k] = v
+        if tostring(k):lower() == "content-type" then
+            has_ct = true
+        end
+    end
     local req_tbl = {
         url = req_url,
         method = method or "GET",
-        headers = headers or {},
+        headers = req_hdrs,
         sink = ltn12.sink.table(chunks),
     }
     if body then
         req_tbl.source = ltn12.source.string(body)
-        req_tbl.headers["content-length"] = #body
-        if not req_tbl.headers["content-type"] then
-            req_tbl.headers["content-type"] = "application/x-www-form-urlencoded"
+        req_hdrs["content-length"] = #body
+        if not has_ct then
+            req_hdrs["content-type"] = "application/x-www-form-urlencoded"
         end
     end
     if is_https then
-        https.TIMEOUT = timeout_sec or 4
+        https.TIMEOUT = timeout_sec or 6.0
         local ok, code = https.request(req_tbl)
-        return ok and tonumber(code) or nil, table.concat(chunks)
+        if not ok then
+            local err_s = tostring(code or "tls_err")
+            print("[DeskOS] HTTPS FAIL " .. tostring(method or "GET") .. " " .. tostring(req_url) .. " -> " .. err_s)
+            return nil, "", err_s
+        end
+        return tonumber(code), table.concat(chunks), nil
     else
-        http.TIMEOUT = timeout_sec or 1.2
+        http.TIMEOUT = timeout_sec or 2.0
         local ok, code = http.request(req_tbl)
-        return ok and tonumber(code) or nil, table.concat(chunks)
+        if not ok then
+            local err_s = tostring(code or "http_err")
+            print("[DeskOS] HTTP FAIL " .. tostring(method or "GET") .. " " .. tostring(req_url) .. " -> " .. err_s)
+            return nil, "", err_s
+        end
+        return tonumber(code), table.concat(chunks), nil
     end
 end
 
@@ -860,6 +881,9 @@ function DeskOS:compute_refresh_interval()
             end
             return 15
         end
+        if not tr then
+            return 5
+        end
         return self.pc_online and 12 or 20
     end
     if m == "png" or m == "pdf" then
@@ -881,6 +905,10 @@ function DeskOS:switch_mode(next_mode)
     self.pc_frame_hash = ""
     self.status_banner = ""
     self.last_clock_min = ""
+    if next_mode == "spotify" then
+        HTTPS_COOLDOWN_UNTIL = 0
+        self.last_spotify_net_poll_ts = 0
+    end
     self.pending_mode_sync = true
     -- Paint immediately (<5ms); defer TCP/HTTPS poll to background tick!
     return true, true
@@ -923,31 +951,51 @@ function DeskOS:toggle_night_mode()
 end
 
 function DeskOS:sync_wifi_update()
+    CACHED_WIFI_TS = 0
     PC_COOLDOWN_UNTIL = 0
     HTTPS_COOLDOWN_UNTIL = 0
     PC_FAIL_STREAK = 0
-    if not fast_tcp_ping(0.3, true) then
+    local wifi_ip = read_wifi_ip(0)
+    if not fast_tcp_ping(0.9, true) then
         self.pc_online = false
-        self.status_banner = "PC Studio offline at " .. SERVER_URL
+        if wifi_ip == "" then
+            self.status_banner = "SYNC ERR: Kindle Wi-Fi is disconnected"
+        else
+            self.status_banner = "SYNC ERR: PC unreachable at " .. SERVER_URL .. " (Use USB or Hotspot)"
+        end
+        print("[DeskOS] " .. self.status_banner)
         return true, false
     end
     self.pc_online = true
-    local st, lua_code = http_fetch(SERVER_URL .. "/api/kindle/client/desk_os.lua", "GET", nil, nil, 3)
+    local synced_parts = {}
+    local st, lua_code = http_fetch(SERVER_URL .. "/api/kindle/client/desk_os.lua", "GET", nil, nil, 4.0)
     if st == 200 and lua_code and #lua_code > 500 then
         write_file("/mnt/us/desk_hub/desk_os.lua", lua_code)
-        local auth_st, auth_json = http_fetch(SERVER_URL .. "/api/spotify/kindle-auth", "GET", nil, nil, 2)
-        if auth_st == 200 and auth_json and #auth_json > 10 then
-            write_file(SPOTIFY_AUTH_PATH, auth_json)
-        end
-        local qb_st, qb_json = http_fetch(SERVER_URL .. "/api/kindle/client/quotes_bank.json", "GET", nil, nil, 4)
-        if qb_st == 200 and qb_json and #qb_json > 500 then
-            write_file(QUOTES_BANK_PATH, qb_json)
-            ACTIVE_QUOTES = nil
-        end
-        self.status_banner = "Synced Desk OS + Auth + Quotes over Wi-Fi!"
-    else
-        self.status_banner = "Wi-Fi Sync OK (no changes)."
+        table.insert(synced_parts, "Lua")
     end
+    local auth_st, auth_json = http_fetch(SERVER_URL .. "/api/spotify/kindle-auth", "GET", nil, nil, 3.0)
+    if auth_st == 200 and auth_json and #auth_json > 10 then
+        write_file(SPOTIFY_AUTH_PATH, auth_json)
+        self.sp_web_token = nil
+        self.sp_client_token = nil
+        table.insert(synced_parts, "Auth")
+    end
+    local qb_st, qb_json = http_fetch(SERVER_URL .. "/api/kindle/client/quotes_bank.json", "GET", nil, nil, 5.0)
+    if qb_st == 200 and qb_json and #qb_json > 500 then
+        write_file(QUOTES_BANK_PATH, qb_json)
+        ACTIVE_QUOTES = nil
+        table.insert(synced_parts, "Quotes")
+    end
+    if #synced_parts > 0 then
+        self.status_banner = "Synced " .. table.concat(synced_parts, "+") .. " OK! Exit & reopen Desk OS to reload code"
+        if self.state.mode == "spotify" then
+            self.last_spotify_net_poll_ts = 0
+            self:poll_spotify_standalone()
+        end
+    else
+        self.status_banner = "SYNC ERR: Connected but server returned HTTP " .. tostring(st or "nil")
+    end
+    print("[DeskOS] " .. self.status_banner)
     return true, false
 end
 
@@ -971,6 +1019,9 @@ function DeskOS:handle_tap(x, y)
         local hb = self.hitboxes[i]
         if x >= hb.x1 and x <= hb.x2 and y >= hb.y1 and y <= hb.y2 then
             local id = hb.id
+            if id ~= "sync" and id ~= "exit" and id ~= "books" and not id:match("^todo_row_") then
+                self.status_banner = ""
+            end
             if id == "exit" then
                 self:request_exit(false)
                 return false, false
@@ -1082,7 +1133,7 @@ function DeskOS:background_tick()
         local cur_slot = math.floor(now_s / 60)
         if force_probe or (now_s - (self.last_clock_net_probe_ts or 0)) >= 45 then
             self.last_clock_net_probe_ts = now_s
-            self.pc_online = fast_tcp_ping(0.08, force_probe)
+            self.pc_online = fast_tcp_ping(force_probe and 0.6 or 0.2, force_probe)
         end
         if cur_min ~= self.last_clock_min or cur_slot ~= self.last_clock_slot or self.pc_online ~= self.last_clock_net then
             self.last_clock_min = cur_min
@@ -1095,31 +1146,31 @@ function DeskOS:background_tick()
     end
     if m == "lamp" then return false, false end
 
-    self.pc_online = fast_tcp_ping(0.09, force_probe)
+    self.pc_online = fast_tcp_ping(force_probe and 0.6 or 0.25, force_probe)
     if self.pc_online then
         -- Silently sync latest spotify_auth.json and quotes_bank.json once if missing on Kindle
         if not self._checked_remote_auth then
             self._checked_remote_auth = true
             local cur_auth = load_spotify_auth()
             if (not cur_auth.sp_dc or cur_auth.sp_dc == "") and (not cur_auth.access_token or cur_auth.access_token == "") then
-                local auth_st, auth_json = http_fetch(SERVER_URL .. "/api/spotify/kindle-auth", "GET", nil, nil, 1.2)
+                local auth_st, auth_json = http_fetch(SERVER_URL .. "/api/spotify/kindle-auth", "GET", nil, nil, 2.0)
                 if auth_st == 200 and auth_json and #auth_json > 10 then
                     write_file(SPOTIFY_AUTH_PATH, auth_json)
                 end
             end
             if not read_file(QUOTES_BANK_PATH) then
-                local qb_st, qb_json = http_fetch(SERVER_URL .. "/api/kindle/client/quotes_bank.json", "GET", nil, nil, 2.5)
+                local qb_st, qb_json = http_fetch(SERVER_URL .. "/api/kindle/client/quotes_bank.json", "GET", nil, nil, 3.5)
                 if qb_st == 200 and qb_json and #qb_json > 500 then
                     write_file(QUOTES_BANK_PATH, qb_json)
                     ACTIVE_QUOTES = nil
                 end
             end
         end
-        local st, meta = http_fetch(SERVER_URL .. "/api/kindle/meta.txt", "GET", nil, nil, 0.8)
+        local st, meta = http_fetch(SERVER_URL .. "/api/kindle/meta.txt", "GET", nil, nil, 1.2)
         if st == 200 and meta then
             local _, fhash, _, full_f = meta:match("^([^|]*)|([^|]*)|([^|]*)|([^\r\n]*)")
             if fhash and fhash ~= "" and fhash ~= self.pc_frame_hash then
-                local ic, ibytes = http_fetch(SERVER_URL .. "/api/kindle/preview.png", "GET", nil, nil, 1.6)
+                local ic, ibytes = http_fetch(SERVER_URL .. "/api/kindle/preview.png", "GET", nil, nil, 2.5)
                 if ic == 200 and ibytes and #ibytes > 100 then
                     write_file(FRAME_CACHE_TMP, ibytes)
                     self.pc_frame_hash = fhash
@@ -1134,7 +1185,7 @@ function DeskOS:background_tick()
     end
 
     if m == "spotify" then
-        -- Sleep between 15s remote polls; only repaint e-ink when lyric cue, track, or play state actually changes.
+        -- Sleep between 15s remote polls; repaint when track, play state, cue, or diagnostic note changes.
         local poll_gap = now_s - (self.last_spotify_net_poll_ts or 0)
         local poll_budget = (self.spotify_track and not self.spotify_track.is_playing) and 30 or 15
         if not force_probe and self.spotify_track and poll_gap < poll_budget then
@@ -1153,13 +1204,18 @@ function DeskOS:background_tick()
             return false, false
         end
         self.last_spotify_net_poll_ts = now_s
+        local prev_note = self.spotify_status_note
         local changed = self:poll_spotify_standalone()
         if changed and self.spotify_track then
             local new_cue_idx = self:compute_active_cue_index(tonumber(self.spotify_track.progress_ms) or 0)
-            local vis_changed = (self.spotify_track_id ~= self.spotify_rendered_tid)
+            local vis_changed = (self.spotify_rendered_tid == nil)
+                or (self.spotify_track_id ~= self.spotify_rendered_tid)
                 or (self.spotify_track.is_playing ~= self.spotify_rendered_playing)
                 or (new_cue_idx ~= self.spotify_rendered_cue_idx)
             return vis_changed, false
+        end
+        if self.spotify_status_note ~= prev_note then
+            return true, false
         end
         return false, false
     elseif m == "leaderboard" then
@@ -1174,58 +1230,97 @@ function DeskOS:ensure_sp_dc_tokens(sp_dc_cookie)
         return self.sp_web_token, self.sp_client_token
     end
 
+    -- Check disk cache in /var/tmp or pre-seeded tokens in spotify_auth.json so startup skips 3 extra TLS handshakes
+    local tok_cache_raw = read_file("/var/tmp/desk_sp_tokens.json")
+    if tok_cache_raw and #tok_cache_raw > 20 then
+        local ok_tc, tc = pcall(json.decode, tok_cache_raw)
+        if ok_tc and type(tc) == "table" and tc.sp_dc == sp_dc_cookie and tc.web_tok and tc.web_tok ~= "" and (tonumber(tc.exp) or 0) > (now_s + 60) then
+            self.sp_web_token = tc.web_tok
+            self.sp_client_token = tostring(tc.client_tok or "")
+            self.sp_web_exp = tonumber(tc.exp)
+            return self.sp_web_token, self.sp_client_token
+        end
+    end
+    local auth_file = load_spotify_auth()
+    if auth_file.sp_web_token and auth_file.sp_web_token ~= "" and (tonumber(auth_file.sp_web_exp) or 0) > (now_s + 60) then
+        self.sp_web_token = tostring(auth_file.sp_web_token)
+        self.sp_client_token = tostring(auth_file.sp_client_token or "")
+        self.sp_web_exp = tonumber(auth_file.sp_web_exp)
+        return self.sp_web_token, self.sp_client_token
+    end
+
     local cookie_hdrs = {
         ["Cookie"] = "sp_dc=" .. tostring(sp_dc_cookie),
         ["User-Agent"] = WEB_PLAYER_UA,
         ["Referer"] = "https://open.spotify.com/",
         ["Origin"] = "https://open.spotify.com",
     }
-    local st_t, body_t = http_fetch("https://open.spotify.com/api/server-time", "GET", cookie_hdrs, nil, 2.5)
-    if st_t ~= 200 then
-        HTTPS_COOLDOWN_UNTIL = now_s + 12
-        return nil, nil
-    end
-    local ok_t, tj = pcall(json.decode, body_t)
-    local server_time = (ok_t and tj and tonumber(tj.serverTime)) or now_s
-    self.sp_clock_offset_ms = (server_time - now_s) * 1000
+    local st_t, body_t, err_t = http_fetch("https://open.spotify.com/api/server-time", "GET", cookie_hdrs, nil, 6.0)
+    local st_tok, body_tok, err_tok
 
-    local totp_ver, sec_bytes = FALLBACK_TOTP_VER, FALLBACK_TOTP_SECRET
-    local sec_cache = read_file("/var/tmp/desk_sp_secrets.json")
-    if not sec_cache then
-        local st_m, body_m = http_fetch("https://raw.githubusercontent.com/xyloflake/spot-secrets-go/refs/heads/main/secrets/secretDict.json", "GET", nil, nil, 2.0)
-        if st_m == 200 and body_m and #body_m > 10 then
-            write_file("/var/tmp/desk_sp_secrets.json", body_m)
-            sec_cache = body_m
-        end
-    end
-    if sec_cache then
-        local ok_s, sd = pcall(json.decode, sec_cache)
-        if ok_s and type(sd) == "table" then
-            local best_v = 0
-            for k, v in pairs(sd) do
-                local kn = tonumber(k) or 0
-                if kn > best_v and type(v) == "table" and #v > 0 then
-                    best_v = kn
-                    totp_ver = tostring(k)
-                    sec_bytes = v
+    if st_t == 200 then
+        local ok_t, tj = pcall(json.decode, body_t)
+        local server_time = (ok_t and tj and tonumber(tj.serverTime)) or now_s
+        self.sp_clock_offset_ms = (server_time - now_s) * 1000
+
+        -- Try fast baked v61 first (zero GitHub fetch!); only download mirror secretDict if v61 fails.
+        local totp_ver, sec_bytes = FALLBACK_TOTP_VER, FALLBACK_TOTP_SECRET
+        local code_loc = generate_spotify_totp(sec_bytes, now_s)
+        local code_srv = generate_spotify_totp(sec_bytes, server_time)
+        local tok_url = string.format(
+            "https://open.spotify.com/api/token?reason=init&productType=web-player&totp=%s&totpServer=%s&totpVer=%s",
+            code_loc, code_srv, totp_ver
+        )
+        st_tok, body_tok, err_tok = http_fetch(tok_url, "GET", cookie_hdrs, nil, 6.0)
+        if st_tok and st_tok >= 400 then
+            local sec_cache = read_file("/var/tmp/desk_sp_secrets.json")
+            if not sec_cache then
+                local st_m, body_m = http_fetch("https://raw.githubusercontent.com/xyloflake/spot-secrets-go/refs/heads/main/secrets/secretDict.json", "GET", nil, nil, 5.0)
+                if st_m == 200 and body_m and #body_m > 10 then
+                    write_file("/var/tmp/desk_sp_secrets.json", body_m)
+                    sec_cache = body_m
+                end
+            end
+            if sec_cache then
+                local ok_s, sd = pcall(json.decode, sec_cache)
+                if ok_s and type(sd) == "table" then
+                    local best_v = 0
+                    for k, v in pairs(sd) do
+                        local kn = tonumber(k) or 0
+                        if kn > best_v and type(v) == "table" and #v > 0 then
+                            best_v = kn
+                            totp_ver = tostring(k)
+                            sec_bytes = v
+                        end
+                    end
+                    if totp_ver ~= FALLBACK_TOTP_VER then
+                        code_loc = generate_spotify_totp(sec_bytes, now_s)
+                        code_srv = generate_spotify_totp(sec_bytes, server_time)
+                        tok_url = string.format(
+                            "https://open.spotify.com/api/token?reason=init&productType=web-player&totp=%s&totpServer=%s&totpVer=%s",
+                            code_loc, code_srv, totp_ver
+                        )
+                        st_tok, body_tok, err_tok = http_fetch(tok_url, "GET", cookie_hdrs, nil, 6.0)
+                    end
                 end
             end
         end
+    else
+        -- Legacy direct fallback if server-time unreachable
+        st_tok, body_tok, err_tok = http_fetch(
+            "https://open.spotify.com/get_access_token?reason=transport&productType=web_player",
+            "GET", cookie_hdrs, nil, 6.0
+        )
     end
 
-    local code_loc = generate_spotify_totp(sec_bytes, now_s)
-    local code_srv = generate_spotify_totp(sec_bytes, server_time)
-    local tok_url = string.format(
-        "https://open.spotify.com/api/token?reason=init&productType=web-player&totp=%s&totpServer=%s&totpVer=%s",
-        code_loc, code_srv, totp_ver
-    )
-    local st_tok, body_tok = http_fetch(tok_url, "GET", cookie_hdrs, nil, 2.5)
     if st_tok ~= 200 then
-        HTTPS_COOLDOWN_UNTIL = now_s + 12
+        HTTPS_COOLDOWN_UNTIL = now_s + 5
+        self.spotify_status_note = "Spotify token err (" .. tostring(st_tok or err_tok or err_t or "timeout") .. ")"
         return nil, nil
     end
     local ok_tk, tkj = pcall(json.decode, body_tok)
     if not ok_tk or not tkj or not tkj.accessToken or tkj.accessToken == "" then
+        self.spotify_status_note = "Invalid sp_dc cookie - refresh sp_dc in Studio"
         return nil, nil
     end
 
@@ -1244,9 +1339,9 @@ function DeskOS:ensure_sp_dc_tokens(sp_dc_cookie)
         local st_ct, body_ct = http_fetch(
             "https://clienttoken.spotify.com/v1/clienttoken",
             "POST",
-            { ["Accept"] = "application/json", ["Content-Type"] = "application/json" },
+            { ["Accept"] = "application/json", ["content-type"] = "application/json" },
             ct_body,
-            2.5
+            5.0
         )
         if st_ct == 200 and body_ct then
             local ok_c, ctj = pcall(json.decode, body_ct)
@@ -1259,6 +1354,15 @@ function DeskOS:ensure_sp_dc_tokens(sp_dc_cookie)
     self.sp_web_token = access_tok
     self.sp_client_token = client_tok
     self.sp_web_exp = (exp_ms > 0) and math.floor(exp_ms / 1000) or (now_s + 1800)
+    local ok_enc, enc_tok = pcall(json.encode, {
+        sp_dc = sp_dc_cookie,
+        web_tok = self.sp_web_token,
+        client_tok = self.sp_client_token,
+        exp = self.sp_web_exp,
+    })
+    if ok_enc and enc_tok then
+        write_file("/var/tmp/desk_sp_tokens.json", enc_tok)
+    end
     return access_tok, client_tok
 end
 
@@ -1278,7 +1382,7 @@ function DeskOS:fetch_sp_dc_color_lyrics(tid, web_tok, client_tok)
     if client_tok and client_tok ~= "" then hdrs["client-token"] = client_tok end
     local st, body = http_fetch(
         "https://spclient.wg.spotify.com/color-lyrics/v2/track/" .. url_encode(tid) .. "?format=json&market=from_token",
-        "GET", hdrs, nil, 2.5
+        "GET", hdrs, nil, 5.5
     )
     local cues = {}
     if st == 200 and body and #body > 10 then
@@ -1314,7 +1418,7 @@ function DeskOS:ensure_track_cover(tid, cover_url)
         existing:close()
         if sz > 500 then return cover_path end
     end
-    local st, bytes = http_fetch(cover_url, "GET", { ["User-Agent"] = WEB_PLAYER_UA }, nil, 2.5)
+    local st, bytes = http_fetch(cover_url, "GET", { ["User-Agent"] = WEB_PLAYER_UA }, nil, 5.0)
     if st == 200 and bytes and #bytes > 500 then
         write_file(cover_path, bytes)
         return cover_path
@@ -1331,7 +1435,7 @@ function DeskOS:resolve_sp_dc_track_meta(tid)
     local resolved = false
 
     -- Step 1: Primary lightweight /embed/track/ JSON (__NEXT_DATA__) which contains title, artists, year, and cover URL.
-    local st_emb, body_emb = http_fetch("https://open.spotify.com/embed/track/" .. url_encode(tid), "GET", { ["User-Agent"] = WEB_PLAYER_UA }, nil, 2.2)
+    local st_emb, body_emb = http_fetch("https://open.spotify.com/embed/track/" .. url_encode(tid), "GET", { ["User-Agent"] = WEB_PLAYER_UA }, nil, 5.5)
     if st_emb == 200 and body_emb then
         local json_raw = body_emb:match('<script[^>]+id="__NEXT_DATA__"[^>]*>(.-)</script>')
         if json_raw and #json_raw > 10 then
@@ -1429,24 +1533,25 @@ function DeskOS:poll_spotify_sp_dc(sp_dc_cookie)
     if client_tok and client_tok ~= "" then hdrs["client-token"] = client_tok end
 
     local cs_body = '{"member_type":"CONNECT_STATE","device":{"device_info":{"capabilities":{"can_be_player":false,"hidden":true}}}}'
-    local st, body = http_fetch(
+    local st, body, err_cs = http_fetch(
         "https://spclient.wg.spotify.com/connect-state/v1/devices/hobs_kindle_desk_hub_01",
-        "PUT", hdrs, cs_body, 1.8
+        "PUT", hdrs, cs_body, 6.0
     )
-    if st ~= 200 then
-        st, body = http_fetch(
+    if st ~= 200 and st ~= 401 then
+        st, body, err_cs = http_fetch(
             "https://gue1-spclient.spotify.com/connect-state/v1/devices/hobs_kindle_desk_hub_01",
-            "PUT", hdrs, cs_body, 1.8
+            "PUT", hdrs, cs_body, 6.0
         )
     end
     if st == 401 then
         self.sp_web_token = nil
-        self.spotify_status_note = "Spotify token expired - refreshing..."
+        os.remove("/var/tmp/desk_sp_tokens.json")
+        self.spotify_status_note = "Spotify token expired - retrying..."
         return false
     end
     if st ~= 200 or not body or #body < 10 then
-        HTTPS_COOLDOWN_UNTIL = os.time() + 10
-        self.spotify_status_note = "Spotify Connect waiting (" .. tostring(st or "offline") .. ")"
+        HTTPS_COOLDOWN_UNTIL = os.time() + 5
+        self.spotify_status_note = "Spotify Connect waiting (" .. tostring(st or err_cs or "offline") .. ")"
         return false
     end
 
@@ -1831,6 +1936,15 @@ function DeskOS:paint_framebuffer(bb)
     local work_bottom = dock_y - 12
     local work_h = work_bottom - work_top
     self:render_workspace(target_bb, W, work_top, work_h, is_land)
+
+    -- Visible status toast banner when SYNC or user actions produce feedback
+    if self.status_banner and self.status_banner ~= "" then
+        local tw = W - 32
+        local tx = 16
+        local ty = dock_y - 52
+        target_bb:paintRoundedRect(tx, ty, tw, 42, BLACK, 10)
+        draw_centered_text(target_bb, W / 2, ty + 12, font_small, self.status_banner, WHITE, tw - 20)
+    end
 end
 
 function DeskOS:render(full_flash)
@@ -2054,6 +2168,9 @@ function DeskOS:render_spotify_standalone(bb, W, top_y, work_h, is_land)
     if #measured > 0 then total_h = total_h - item_gap end
 
     local start_y = stage_y + math.max(8, math.floor((stage_h - total_h) / 2))
+    if #cues == 0 then
+        draw_centered_text(bb, W / 2, stage_y + math.floor(stage_h / 2) - 24, get_font("serif_italic", is_land and 24 or 26), "No synced lyrics for this track", GRAY_DARK, max_text_w)
+    end
     for _, item in ipairs(measured) do
         if start_y + item.item_h > stage_y + stage_h - 4 then break end
         if item.is_act then
@@ -2077,10 +2194,10 @@ function DeskOS:render_spotify_standalone(bb, W, top_y, work_h, is_land)
     local foot_y = top_y + work_h - footer_h + 8
     local total_stanzas = math.max(1, math.ceil(math.max(1, #cues) / page_sz))
     local cur_stanza = math.floor((math.max(1, active_idx) - 1) / page_sz) + 1
-    draw_left_text(bb, 24, foot_y, f_meta, string.format("STANZA %d/%d", cur_stanza, total_stanzas), GRAY_DARK, 180)
+    draw_left_text(bb, 24, foot_y, f_meta, (#cues > 0) and string.format("STANZA %d/%d", cur_stanza, total_stanzas) or "INSTRUMENTAL", GRAY_DARK, 180)
     local next_txt = (cues[active_idx + 1] and cues[active_idx + 1].text) or "Listening via Spotify"
-    draw_centered_text(bb, W / 2, foot_y - 2, f_sub, "Next: " .. next_txt, GRAY_DARK, W - 430)
-    local right_stat = string.format("LINE %d/%d", active_idx, math.max(1, #cues))
+    draw_centered_text(bb, W / 2, foot_y - 2, f_sub, (#cues > 0) and ("Next: " .. next_txt) or "Playing via Spotify Connect", GRAY_DARK, W - 430)
+    local right_stat = (#cues > 0) and string.format("LINE %d/%d", active_idx, #cues) or "NO LYRICS"
     local rs_w = measure_text(f_meta, right_stat)
     draw_left_text(bb, W - 24 - rs_w, foot_y, f_meta, right_stat, GRAY_DARK, rs_w + 10)
 end

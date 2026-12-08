@@ -946,6 +946,16 @@ def create_app(
         import json as json_mod
 
         runtime_state = state_store.snapshot()
+        sp_web_token = ""
+        sp_client_token = ""
+        sp_web_exp = 0
+        if runtime_state.spotify_sp_dc_cookie:
+            try:
+                sp_web_token, sp_client_token = spotify_service._ensure_sp_dc_web_tokens(runtime_state.spotify_sp_dc_cookie)
+                sp_web_exp = int(spotify_service._web_token_expires_at or 0)
+            except Exception:
+                sp_web_token, sp_client_token, sp_web_exp = "", "", 0
+
         auth_payload = {
             "client_id": runtime_state.spotify_client_id,
             "client_secret": runtime_state.spotify_client_secret,
@@ -953,6 +963,9 @@ def create_app(
             "refresh_token": runtime_state.spotify_refresh_token,
             "expires_at": int(runtime_state.spotify_token_expires_at or 0),
             "sp_dc": runtime_state.spotify_sp_dc_cookie,
+            "sp_web_token": sp_web_token,
+            "sp_client_token": sp_client_token,
+            "sp_web_exp": sp_web_exp,
         }
         return Response(
             content=json_mod.dumps(auth_payload, indent=2),

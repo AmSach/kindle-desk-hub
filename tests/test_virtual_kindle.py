@@ -866,3 +866,49 @@ def test_virtual_kindle_editable_todo_txt_and_tap_toggle(tmp_path: Path) -> None
     scratch_dir = Path("C:/Users/amans/.gemini/antigravity/brain/56a2b34e-2009-4d1f-904f-1f7439e88e73/scratch")
     if scratch_dir.is_dir():
         (scratch_dir / "vk_todo_custom_txt.png").write_bytes(hw.captures["custom_todo_after_taps"])
+
+
+def test_virtual_kindle_sync_feedback_and_spotify_error_repaint(tmp_path: Path) -> None:
+    """Verify SYNC shows visible status toast banner and pre-seeded sp_web_token + errors render cleanly."""
+    hw = VirtualPW3Hardware(system_brightness=4)
+    lua = _build_virtual_kindle_runtime(hw, tmp_path)
+
+    auth_vfs = tmp_path / "vk_vfs" / "spotify_auth.json"
+    auth_vfs.write_text(
+        json.dumps(
+            {
+                "sp_dc": "vk-spdc-cookie-211",
+                "sp_web_token": "preseeded-web-tok",
+                "sp_client_token": "preseeded-cli-tok",
+                "sp_web_exp": 9999999999,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    lua.execute(
+        f"""
+        local chunk, err = loadfile({json.dumps(str(KINDLE_CLIENT_DIR / "desk_os.lua"))})
+        assert(chunk, err)
+        _G.__active_desk_os = chunk()
+        """
+    )
+
+    hw.tap_queue = [
+        lambda h, hb: "TICK",
+        _tap_button("sync"),
+        lambda h, hb: "TICK",
+        _tap_button("exit", "after_wifi_sync"),
+    ]
+    lua.eval('_G.__active_desk_os:run("spotify")')
+
+    # Verify pre-seeded token skipped extra server-time call and hit Connect State directly!
+    urls = [u for _, u, _ in hw.http_requests]
+    assert not any("open.spotify.com/api/server-time" in u for u in urls)
+    assert any("connect-state/v1/devices" in u for u in urls)
+    assert any("/api/kindle/client/desk_os.lua" in u for u in urls)
+    assert "Synced" in str(lua.eval("_G.__active_desk_os.status_banner"))
+
+    scratch_dir = Path("C:/Users/amans/.gemini/antigravity/brain/56a2b34e-2009-4d1f-904f-1f7439e88e73/scratch")
+    if scratch_dir.is_dir():
+        (scratch_dir / "vk_after_sync_toast.png").write_bytes(hw.captures["after_wifi_sync"])
