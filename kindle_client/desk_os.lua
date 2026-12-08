@@ -14,8 +14,9 @@ if not package.loaded["setupkoenv"] then
 end
 
 pcall(os.setlocale, "C", "numeric")
+if io.stdout and io.stdout.setvbuf then pcall(function() io.stdout:setvbuf("line") end) end
 
--- Minimal globals required before requiring KOReader's Device module
+-- Exact KOReader reader.lua bootstrap before requiring Device / UIManager
 if G_defaults == nil then
     G_defaults = require("luadefaults"):open()
 end
@@ -25,8 +26,25 @@ if G_reader_settings == nil then
 end
 require("gettext")
 
-local Device = require("device")
 local Blitbuffer = require("ffi/blitbuffer")
+pcall(function()
+    if Blitbuffer.setUseCBB then
+        Blitbuffer:setUseCBB(true)
+        Blitbuffer:enableCBB(true)
+    end
+end)
+
+local Device = require("device")
+pcall(function()
+    local CanvasContext = require("document/canvascontext")
+    if CanvasContext and CanvasContext.init then
+        CanvasContext:init(Device)
+    end
+end)
+
+local UIManager = require("ui/uimanager")
+local InputContainer = require("ui/widget/container/inputcontainer")
+local Geom = require("ui/geometry")
 local Font = require("ui/font")
 local RenderText = require("ui/rendertext")
 local RenderImage = require("ui/renderimage")
@@ -368,12 +386,53 @@ end
 -- APP DATA STATE & CONTROLLER
 -- =========================================================================
 
+function DeskOS:schedule_next_tick()
+    if not self.running or not self.widget then return end
+    if self._tick_cb then
+        UIManager:unschedule(self._tick_cb)
+    else
+        self._tick_cb = function()
+            if not self.running or not self.widget then return end
+            local updated, full = self:background_tick()
+            if updated and self.running and self.widget then
+                UIManager:setDirty(self.widget, full and "full" or "ui")
+            end
+            if self.running then
+                self:schedule_next_tick()
+            end
+        end
+    end
+    UIManager:scheduleIn(self:compute_refresh_interval(), self._tick_cb)
+end
+
+function DeskOS:request_exit(launch_books)
+    if not self.running then return end
+    self.running = false
+    self.launch_koreader = launch_books == true
+    if self._tick_cb then
+        UIManager:unschedule(self._tick_cb)
+    end
+    if self.state.mode == "lamp" then
+        set_system_brightness(self.pre_lamp_brightness)
+    end
+    pcall(function()
+        if Device.screen.setHWNightmode then Device.screen:setHWNightmode(false) end
+        if Device.screen.setRotationMode then Device.screen:setRotationMode(0) end
+    end)
+    save_state(self.state)
+    if self.launch_koreader then
+        write_file("/var/tmp/desk_os_launch_koreader", "1\n")
+    end
+    if self.widget then
+        UIManager:close(self.widget)
+    end
+end
+
 function DeskOS:run(initial_mode)
     self.state = load_state()
     if initial_mode and initial_mode ~= "" then
         self.state.mode = initial_mode
     end
-    -- Restore clean Day Paper polarity on startup unless user explicitly saved night_mode
     pcall(function()
         if Device.screen.setHWNightmode then
             Device.screen:setHWNightmode(self.state.night_mode == true)
@@ -393,6 +452,9 @@ function DeskOS:run(initial_mode)
     self.leaderboard_items = nil
     self.pc_frame_hash = ""
     self.status_banner = ""
+    self.last_clock_min = ""
+    self.last_clock_net = nil
+    self.clock_flips = 0
     self.running = true
     self.launch_koreader = false
     self.hitboxes = {}
@@ -402,65 +464,83 @@ function DeskOS:run(initial_mode)
         self.user_brightness = set_system_brightness(24)
     end
 
-    self:render(true)
+    if self.state.mode == "spotify" or self.state.mode == "leaderboard" or self.state.mode == "png" or self.state.mode == "pdf" then
+        self:background_tick()
+    end
 
-    while self.running do
-        local poll_sec = self:compute_refresh_interval()
-        local deadline = time.now() + time.s(poll_sec)
-        local events = Device.input:waitEvent(time.now(), deadline)
-        local need_redraw = false
-        local full_flash = false
+    local desk_ref = self
+    local DeskWidget = InputContainer:extend{
+        name = "desk_os",
+        covers_fullscreen = true,
+        is_always_active = true,
+    }
 
-        if events and #events > 0 then
-            for _, ev in ipairs(events) do
-                if ev.handler == "Suspend" or ev.type == "Power" or (ev.args and ev.args[1] == "Power") then
-                    self.running = false
-                    break
-                end
-                if ev.type == "Gesture" and ev.args and ev.args[1] then
-                    local ges = ev.args[1]
-                    if ges.ges == "tap" and ges.pos then
-                        local changed, full = self:handle_tap(ges.pos.x, ges.pos.y)
+    function DeskWidget:init()
+        local W = Device.screen.getWidth and Device.screen:getWidth() or Device.screen.bb:getWidth()
+        local H = Device.screen.getHeight and Device.screen:getHeight() or Device.screen.bb:getHeight()
+        self.dimen = Geom:new{ x = 0, y = 0, w = W, h = H }
+        self:registerTouchZones({
+            {
+                id = "desk_os_tap",
+                ges = "tap",
+                screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
+                handler = function(ges)
+                    if ges and ges.pos then
+                        local changed, full = desk_ref:handle_tap(ges.pos.x, ges.pos.y)
+                        if not desk_ref.running then return true end
                         if changed then
-                            need_redraw = true
-                            full_flash = full
+                            UIManager:setDirty(self, full and "full" or "ui")
+                            desk_ref:schedule_next_tick()
                         end
-                    elseif ges.ges == "swipe" and ges.direction == "south" then
-                        -- Quick swipe down exits cleanly too
-                        self.running = false
-                        break
                     end
-                end
-            end
-        else
-            -- Background tick reached
-            local updated, full = self:background_tick()
-            if updated then
-                need_redraw = true
-                full_flash = full
-            end
-        end
+                    return true
+                end,
+            },
+            {
+                id = "desk_os_swipe",
+                ges = "swipe",
+                screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
+                handler = function(ges)
+                    if ges and ges.direction == "south" then
+                        desk_ref:request_exit(false)
+                    end
+                    return true
+                end,
+            },
+        })
+    end
 
-        if self.running and need_redraw then
-            self:render(full_flash)
+    function DeskWidget:getSize()
+        local W = Device.screen.getWidth and Device.screen:getWidth() or Device.screen.bb:getWidth()
+        local H = Device.screen.getHeight and Device.screen:getHeight() or Device.screen.bb:getHeight()
+        return Geom:new{ x = 0, y = 0, w = W, h = H }
+    end
+
+    function DeskWidget:paintTo(bb, x, y)
+        desk_ref:paint_framebuffer(bb)
+    end
+
+    function DeskWidget:onCloseWidget()
+        if desk_ref._tick_cb then
+            UIManager:unschedule(desk_ref._tick_cb)
         end
     end
 
-    -- Cleanup: restore brightness if exited straight from Desk Lamp
-    if self.state.mode == "lamp" then
-        set_system_brightness(self.pre_lamp_brightness)
+    self.widget = DeskWidget:new{}
+    UIManager:show(self.widget, "full")
+    self:schedule_next_tick()
+    UIManager:run()
+
+    if self.running then
+        self:request_exit(false)
     end
-    pcall(function()
-        if Device.screen.setHWNightmode then Device.screen:setHWNightmode(false) end
-        if Device.screen.setRotationMode then Device.screen:setRotationMode(0) end
-    end)
-    save_state(self.state)
     return self.launch_koreader
 end
 
 function DeskOS:compute_refresh_interval()
     local m = self.state.mode
-    if m == "lamp" or m == "clock" then return 10 end
+    if m == "clock" then return 4 end
+    if m == "lamp" then return 30 end
     if m == "spotify" then return 1.2 end
     if m == "png" or m == "pdf" then return 2.5 end
     return 15
@@ -478,6 +558,7 @@ function DeskOS:switch_mode(next_mode)
     save_state(self.state)
     self.pc_frame_hash = ""
     self.status_banner = ""
+    self.last_clock_min = ""
     self.pc_online = fast_tcp_ping(0.25)
     if self.pc_online and (next_mode == "spotify" or next_mode == "clock" or next_mode == "leaderboard" or next_mode == "png" or next_mode == "pdf") then
         http_fetch(SERVER_URL .. "/api/mode", "POST", { ["content-type"] = "application/json" }, '{"mode":"' .. next_mode .. '"}', 0.6)
@@ -495,6 +576,14 @@ function DeskOS:toggle_orientation()
     pcall(function()
         if Device.screen.setRotationMode then
             Device.screen:setRotationMode(nxt)
+        end
+        if self.widget then
+            local W = Device.screen.getWidth and Device.screen:getWidth() or Device.screen.bb:getWidth()
+            local H = Device.screen.getHeight and Device.screen:getHeight() or Device.screen.bb:getHeight()
+            self.widget.dimen = Geom:new{ x = 0, y = 0, w = W, h = H }
+            if self.widget.updateTouchZonesOnScreenResize then
+                self.widget:updateTouchZonesOnScreenResize(self.widget.dimen)
+            end
         end
     end)
     if self.pc_online then
@@ -544,11 +633,10 @@ function DeskOS:handle_tap(x, y)
         if x >= hb.x1 and x <= hb.x2 and y >= hb.y1 and y <= hb.y2 then
             local id = hb.id
             if id == "exit" then
-                self.running = false
+                self:request_exit(false)
                 return false, false
             elseif id == "books" then
-                self.launch_koreader = true
-                self.running = false
+                self:request_exit(true)
                 return false, false
             elseif id == "rotate" then
                 return self:toggle_orientation()
@@ -592,8 +680,16 @@ end
 function DeskOS:background_tick()
     local m = self.state.mode
     if m == "clock" then
-        self.pc_online = fast_tcp_ping(0.25)
-        return true, false
+        local cur_min = os.date("%Y-%m-%d %H:%M")
+        local net_now = fast_tcp_ping(0.2)
+        self.pc_online = net_now
+        if cur_min ~= self.last_clock_min or net_now ~= self.last_clock_net then
+            self.last_clock_min = cur_min
+            self.last_clock_net = net_now
+            self.clock_flips = (self.clock_flips or 0) + 1
+            return true, (self.clock_flips % 15 == 0)
+        end
+        return false, false
     end
     if m == "lamp" then return false, false end
 
@@ -680,26 +776,19 @@ end
 -- MAIN RENDERER (PORTRAIT 1072x1448 & LANDSCAPE 1448x1072 RESPONSIVE)
 -- =========================================================================
 
-function DeskOS:render(full_flash)
+function DeskOS:paint_framebuffer(bb)
     self.hitboxes = {}
-    local bb = Device.screen.bb
-    local W, H = bb:getWidth(), bb:getHeight()
+    local target_bb = bb or Device.screen.bb
+    local W, H = target_bb:getWidth(), target_bb:getHeight()
     local is_land = W > H
 
-    if Device.screen.beforePaint then Device.screen:beforePaint() end
-    bb:fill(WHITE)
+    target_bb:fill(WHITE)
 
     -- Special pure Lamp mode (still keeps Exit & Lamp-Off accessible smoothly)
     if self.state.mode == "lamp" then
         local font_m = get_font("mono", 14)
-        draw_pill_button(self.hitboxes, bb, 24, H - 90, 320, 64, "EXIT LAMP (24/24)", false, font_m, "mode_clock", 12)
-        draw_pill_button(self.hitboxes, bb, W - 210, H - 90, 184, 64, "EXIT OS", false, font_m, "exit", 12)
-        if full_flash then
-            Device.screen:refreshFull(0, 0, W, H)
-        else
-            Device.screen:refreshUI(0, 0, W, H)
-        end
-        if Device.screen.afterPaint then Device.screen:afterPaint() end
+        draw_pill_button(self.hitboxes, target_bb, 24, H - 90, 320, 64, "EXIT LAMP (24/24)", false, font_m, "mode_clock", 12)
+        draw_pill_button(self.hitboxes, target_bb, W - 210, H - 90, 184, 64, "EXIT OS", false, font_m, "exit", 12)
         return
     end
 
@@ -708,42 +797,41 @@ function DeskOS:render(full_flash)
 
     -- 1. TOP CONTROL RIBBON (98px height - crisp touch targets at 300 PPI)
     local top_h = 98
-    bb:paintRect(0, 0, W, top_h, GRAY_LIGHT)
-    bb:paintRect(0, top_h - 2, W, 2, BLACK)
+    target_bb:paintRect(0, 0, W, top_h, GRAY_LIGHT)
+    target_bb:paintRect(0, top_h - 2, W, 2, BLACK)
 
     local orient_lbl = is_land and "LANDSCAPE" or "PORTRAIT"
     local day_lbl = self.state.night_mode and "NIGHT" or "DAY"
     local clock_now = os.date("%I:%M"):gsub("^0", "") .. " " .. os.date("%p")
     local b_lbl = string.format("B:%d", self.user_brightness)
 
-    draw_left_text(bb, 20, 12, get_font("serif_bold", 20), "DESK OS", BLACK, 210)
-    draw_left_text(bb, 20, 56, font_small, clock_now .. " | " .. read_battery_pct(), GRAY_DARK, 340)
+    draw_left_text(target_bb, 20, 12, get_font("serif_bold", 20), "DESK OS", BLACK, 210)
+    draw_left_text(target_bb, 20, 56, font_small, clock_now .. " | " .. read_battery_pct(), GRAY_DARK, 340)
 
     local rx = W - 14
     local btn_y = 16
     local btn_h = 66
-    -- Right-to-left crisp tactile buttons scaled proportionally for 6-inch PW3
     rx = rx - 134
-    draw_pill_button(self.hitboxes, bb, rx, btn_y, 134, btn_h, "X EXIT", true, font_pill, "exit", 10)
+    draw_pill_button(self.hitboxes, target_bb, rx, btn_y, 134, btn_h, "X EXIT", true, font_pill, "exit", 10)
 
     rx = rx - 178
-    draw_pill_button(self.hitboxes, bb, rx, btn_y, 168, btn_h, orient_lbl, false, font_pill, "rotate", 10)
+    draw_pill_button(self.hitboxes, target_bb, rx, btn_y, 168, btn_h, orient_lbl, false, font_pill, "rotate", 10)
 
     rx = rx - 114
-    draw_pill_button(self.hitboxes, bb, rx, btn_y, 104, btn_h, day_lbl, self.state.night_mode, font_pill, "invert", 10)
+    draw_pill_button(self.hitboxes, target_bb, rx, btn_y, 104, btn_h, day_lbl, self.state.night_mode, font_pill, "invert", 10)
 
     rx = rx - 64
-    draw_pill_button(self.hitboxes, bb, rx, btn_y, 56, btn_h, "+", false, font_pill, "b_plus", 10)
+    draw_pill_button(self.hitboxes, target_bb, rx, btn_y, 56, btn_h, "+", false, font_pill, "b_plus", 10)
     rx = rx - 94
-    draw_pill_button(self.hitboxes, bb, rx, btn_y, 88, btn_h, b_lbl, false, font_small, "b_off", 10)
+    draw_pill_button(self.hitboxes, target_bb, rx, btn_y, 88, btn_h, b_lbl, false, font_small, "b_off", 10)
     rx = rx - 64
-    draw_pill_button(self.hitboxes, bb, rx, btn_y, 56, btn_h, "-", false, font_pill, "b_minus", 10)
+    draw_pill_button(self.hitboxes, target_bb, rx, btn_y, 56, btn_h, "-", false, font_pill, "b_minus", 10)
 
     -- 2. BOTTOM DOCK BAR (100px height)
     local dock_h = 100
     local dock_y = H - dock_h
-    bb:paintRect(0, dock_y, W, dock_h, GRAY_LIGHT)
-    bb:paintRect(0, dock_y, W, 2, BLACK)
+    target_bb:paintRect(0, dock_y, W, dock_h, GRAY_LIGHT)
+    target_bb:paintRect(0, dock_y, W, 2, BLACK)
 
     local tabs = {
         { id = "mode_spotify", key = "spotify", lbl = "SPOTIFY" },
@@ -761,15 +849,20 @@ function DeskOS:render(full_flash)
     local tab_w = math.floor(avail_w / #tabs)
     for i, t in ipairs(tabs) do
         local tx = pad_x + ((i - 1) * (tab_w + gap_x))
-        draw_pill_button(self.hitboxes, bb, tx, dock_y + 16, tab_w, 68, t.lbl, self.state.mode == t.key, font_pill, t.id, 12)
+        draw_pill_button(self.hitboxes, target_bb, tx, dock_y + 16, tab_w, 68, t.lbl, self.state.mode == t.key, font_pill, t.id, 12)
     end
 
     -- 3. CENTER WORKSPACE (y = top_h .. dock_y)
     local work_top = top_h + 12
     local work_bottom = dock_y - 12
     local work_h = work_bottom - work_top
-    self:render_workspace(bb, W, work_top, work_h, is_land)
+    self:render_workspace(target_bb, W, work_top, work_h, is_land)
+end
 
+function DeskOS:render(full_flash)
+    if Device.screen.beforePaint then Device.screen:beforePaint() end
+    self:paint_framebuffer(Device.screen.bb)
+    local W, H = Device.screen.bb:getWidth(), Device.screen.bb:getHeight()
     if full_flash then
         Device.screen:refreshFull(0, 0, W, H)
     else
@@ -928,13 +1021,9 @@ function DeskOS:render_leaderboard_standalone(bb, W, top_y, work_h, is_land)
     end
 end
 
--- Execute directly when launched via CLI (`luajit desk_os.lua [mode]`)
-if arg and arg[0] and arg[0]:match("desk_os%.lua") then
-    local initial_mode = arg[1]
-    local want_koreader = DeskOS:run(initial_mode)
-    if want_koreader then
-        os.execute("exec sh /mnt/us/koreader/koreader.sh --asap >/dev/null 2>&1 &")
-    end
+-- Execute directly when launched via CLI (`./luajit desk_os.lua [mode]`)
+if arg and arg[0] and (arg[0]:match("desk_os") ~= nil) then
+    DeskOS:run(arg[1])
 end
 
 return DeskOS

@@ -206,13 +206,13 @@ def _build_virtual_kindle_runtime(hw: VirtualPW3Hardware, tmp_path: Path) -> lua
                 hitboxes_ref[str(entry["id"])] = (int(entry["x1"]), int(entry["y1"]), int(entry["x2"]), int(entry["y2"]))
 
         if not hw.tap_queue:
-            return "POWER"
+            return "SWIPE_DOWN"
         action = hw.tap_queue.pop(0)
         res = action(hw, hitboxes_ref)
         if res is None:
             return None
-        if res == "POWER":
-            return "POWER"
+        if isinstance(res, str):
+            return res
         return res
 
     def py_capture_screen(label: str) -> None:
@@ -280,7 +280,46 @@ def _build_virtual_kindle_runtime(hw: VirtualPW3Hardware, tmp_path: Path) -> lua
             return {
                 COLOR_WHITE = 255, COLOR_GRAY_E = 238, COLOR_GRAY_D = 221,
                 COLOR_GRAY_6 = 102, COLOR_GRAY_3 = 51, COLOR_BLACK = 0,
+                setUseCBB = function() end,
+                enableCBB = function() return true end,
             }
+        end
+        package.preload["ui/geometry"] = function()
+            local Geom = {}
+            function Geom:new(o)
+                o = o or {}
+                setmetatable(o, self)
+                self.__index = self
+                return o
+            end
+            return Geom
+        end
+        package.preload["document/canvascontext"] = function()
+            return { init = function() end }
+        end
+        package.preload["ui/widget/container/inputcontainer"] = function()
+            local IC = {}
+            function IC:extend(sub)
+                sub = sub or {}
+                setmetatable(sub, self)
+                self.__index = self
+                return sub
+            end
+            function IC:new(o)
+                o = o or {}
+                setmetatable(o, self)
+                self.__index = self
+                o._zones = {}
+                if o.init then o:init() end
+                return o
+            end
+            function IC:registerTouchZones(zones)
+                self._zones = zones or {}
+            end
+            function IC:updateTouchZonesOnScreenResize(dim)
+                self.dimen = dim
+            end
+            return IC
         end
         package.preload["device"] = function()
             local bb = {
@@ -295,6 +334,9 @@ def _build_virtual_kindle_runtime(hw: VirtualPW3Hardware, tmp_path: Path) -> lua
             return {
                 screen = {
                     bb = bb,
+                    getWidth = function() return py_hw.width end,
+                    getHeight = function() return py_hw.height end,
+                    getSize = function() return { x = 0, y = 0, w = py_hw.width, h = py_hw.height } end,
                     setHWNightmode = function(_, en) py_hw.set_hw_nightmode(en) end,
                     setRotationMode = function(_, r) py_hw.set_rotation(r) end,
                     refreshFull = function(_, x, y, w, h) py_capture_screen("full") end,
@@ -306,14 +348,81 @@ def _build_virtual_kindle_runtime(hw: VirtualPW3Hardware, tmp_path: Path) -> lua
                     getCapacity = function() return 88 end,
                 },
                 input = {
-                    waitEvent = function(_, now, deadline)
-                        local act, ay = py_next_tap_event(_G.__active_desk_os)
-                        if act == nil then return nil end
-                        if act == "POWER" then return { { handler = "Suspend", type = "Power" } } end
-                        return { { type = "Gesture", args = { { ges = "tap", pos = { x = act, y = ay } } } } }
-                    end
+                    waitEvent = function() return nil end
                 }
             }
+        end
+        package.preload["ui/uimanager"] = function()
+            local Device = require("device")
+            local UI = { _stack = {}, _dirty = {}, _tasks = {} }
+            function UI:show(w, mode)
+                table.insert(self._stack, w)
+                self._dirty[w] = mode or "full"
+            end
+            function UI:close(w)
+                for i = #self._stack, 1, -1 do
+                    if self._stack[i] == w then
+                        if w.onCloseWidget then w:onCloseWidget() end
+                        table.remove(self._stack, i)
+                    end
+                end
+            end
+            function UI:setDirty(w, mode)
+                if w then self._dirty[w] = mode or "ui" end
+            end
+            function UI:scheduleIn(sec, fn)
+                table.insert(self._tasks, { sec = sec, fn = fn })
+            end
+            function UI:unschedule(fn)
+                for i = #self._tasks, 1, -1 do
+                    if self._tasks[i].fn == fn then table.remove(self._tasks, i) end
+                end
+            end
+            function UI:_repaint()
+                for _, w in ipairs(self._stack) do
+                    local dmode = self._dirty[w]
+                    if dmode then
+                        self._dirty[w] = nil
+                        w:paintTo(Device.screen.bb, 0, 0)
+                        if dmode == "full" then
+                            Device.screen:refreshFull(0, 0, py_hw.width, py_hw.height)
+                        else
+                            Device.screen:refreshUI(0, 0, py_hw.width, py_hw.height)
+                        end
+                    end
+                end
+            end
+            function UI:run()
+                while #self._stack > 0 do
+                    self:_repaint()
+                    local w = self._stack[#self._stack]
+                    if not w then break end
+                    local act, ay = py_next_tap_event(_G.__active_desk_os)
+                    if act == "TICK" then
+                        local task = self._tasks[1]
+                        if task then
+                            table.remove(self._tasks, 1)
+                            task.fn()
+                        end
+                    elseif act == "SWIPE_DOWN" then
+                        for _, z in ipairs(w._zones or {}) do
+                            if z.ges == "swipe" then z.handler({ ges = "swipe", direction = "south" }) end
+                        end
+                    elseif act == nil then
+                        local task = self._tasks[1]
+                        if task then
+                            table.remove(self._tasks, 1)
+                            task.fn()
+                        end
+                    else
+                        for _, z in ipairs(w._zones or {}) do
+                            if z.ges == "tap" then z.handler({ ges = "tap", pos = { x = act, y = ay } }) end
+                        end
+                    end
+                end
+                return 0
+            end
+            return UI
         end
         package.preload["ui/font"] = function()
             return { getFace = function(_, name, pt) return py_get_face(name, pt) end }
@@ -443,11 +552,17 @@ def test_virtual_kindle_desk_os_full_hardware_journey(tmp_path: Path) -> None:
         """
     )
 
+    def advance_clock_minute(h: VirtualPW3Hardware, hb: dict) -> str:
+        # Simulate minute rollover by clearing cached minute key before scheduled tick runs
+        lua.execute('_G.__active_desk_os.last_clock_min = "0000-00-00 00:00"')
+        return "TICK"
+
     def enable_pdf_mode(h: VirtualPW3Hardware, hb: dict) -> None:
         h.serve_pc_pdf = True  # type: ignore[attr-defined]
         return None
 
     hw.tap_queue = [
+        advance_clock_minute,
         _tap_button("rotate", "01_clock_portrait"),
         _tap_button("mode_spotify", "02_clock_landscape"),
         _tap_button("b_plus", "04_spotify_lyrics_landscape"),
@@ -465,6 +580,8 @@ def test_virtual_kindle_desk_os_full_hardware_journey(tmp_path: Path) -> None:
 
     want_koreader = lua.eval('_G.__active_desk_os:run("clock")')
     assert want_koreader is False
+    # Verify Table Clock minute rollover triggered an extra UI refresh automatically!
+    assert len(hw.refresh_history) >= 10, f"Expected UIManager refreshes including clock tick: {hw.refresh_history}"
 
     # 1. Verify startup preserved system brightness (0) without overwriting it!
     # Brightness writes only happened after user tapped b_plus (0->2), mode_lamp (24), and leaving lamp (restored to 2)!
