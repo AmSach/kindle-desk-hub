@@ -877,7 +877,7 @@ def render_leaderboard_frame(
     row_height = 78 if is_landscape else 86
     row_gap = 4
 
-    header_prefix = "FOCUS QUEUE" if "TODO" in source_label.upper() else "LEADERBOARD"
+    header_prefix = "TO-DO" if "TODO" in source_label.upper() else "LEADERBOARD"
     cursor_y = draw_header_bar(
         draw_context=draw_context,
         canvas_width=canvas_width,
@@ -888,7 +888,7 @@ def render_leaderboard_frame(
 
     font_title = load_font(44 if is_landscape else 48, "serif_bold")
     font_sub = load_font(23 if is_landscape else 25, "serif_italic")
-    safe_title = truncate_line_with_ellipsis(draw_context, title or "Today & Sprint Focus", font_title, usable_width - 180)
+    safe_title = truncate_line_with_ellipsis(draw_context, title or "Startup To-Do", font_title, usable_width - 180)
     draw_context.text((horizontal_margin, cursor_y), safe_title, font=font_title, fill=10)
     cursor_y += 50 if is_landscape else 56
 
@@ -909,7 +909,7 @@ def render_leaderboard_frame(
 
     if not visible_entries:
         empty_font = load_font(34, "serif_italic")
-        draw_context.text((horizontal_margin, cursor_y + 40), "Nothing left in your queue. Take a breather.", font=empty_font, fill=85)
+        draw_context.text((horizontal_margin, cursor_y + 40), "No tasks in list.", font=empty_font, fill=85)
     else:
         _draw_leaderboard_rows(
             draw_context=draw_context,

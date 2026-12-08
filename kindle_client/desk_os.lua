@@ -67,6 +67,7 @@ SERVER_PORT = tonumber(SERVER_PORT) or 8787
 local STATE_PATH = "/mnt/us/desk_hub/desk_os_state.json"
 local SPOTIFY_AUTH_PATH = "/mnt/us/desk_hub/spotify_auth.json"
 local TODO_CACHE_PATH = "/mnt/us/desk_hub/startup_todos.json"
+local TODO_TXT_PATH = "/mnt/us/desk_hub/todo.txt"
 local QUOTES_BANK_PATH = "/mnt/us/desk_hub/quotes_bank.json"
 local LYRICS_CACHE_DIR = "/var/tmp/desk_lyrics_cache"
 local FRAME_CACHE_TMP = "/var/tmp/desk_os_pc_frame.png"
@@ -118,7 +119,7 @@ local STARTUP_TODOS_DEFAULT = {
     { rank = 6, name = "Port XBRL cost-floor helpers to Engine", score = "Next · P1", delta = "OPEN", subtitle = "Move remaining public filing normalizers over from Sandbox", done = false },
     { rank = 7, name = "Sprint 1: Event backbone & tenant isolation", score = "Wk 1-2 · S1", delta = "INFRA", subtitle = "Unified event contracts, Kafka stream & row-level tenant firewall", done = false },
     { rank = 8, name = "Sprint 2: Entity resolution & feature store", score = "Wk 3-4 · S2", delta = "DATA", subtitle = "Account matching, graph sync & point-in-time feature pipelines", done = false },
-    { rank = 9, name = "Sprint 3: Buying-committee graph model (A1)", score = "Wk 5-6 · S3", delta = "CORE", subtitle = "Spot hidden stakeholders & champion shifts across enterprise deals", done = false },
+    { rank = 9, name = "Sprint 3: Buying-committee model (A1)", score = "Wk 5-6 · S3", delta = "CORE", subtitle = "Heterogeneous GNN & champion shift predictor", done = false },
     { rank = 10, name = "Sprint 4: Intent curves & closing ETA (A2)", score = "Wk 7-8 · S4", delta = "CORE", subtitle = "Track continuous buyer momentum with calibrated close windows", done = false },
     { rank = 11, name = "Sprint 5: Outreach fatigue & silence guard", score = "Wk 9-10 · S5", delta = "GUARD", subtitle = "Protect buyer attention with safe touch cadence limits", done = false },
     { rank = 12, name = "Sprint 6: Early deal slippage radar (G3)", score = "Wk 11-12 · S6", delta = "RISK", subtitle = "Flag stalling deals 14+ days before quarter-end slips", done = false },
@@ -739,8 +740,10 @@ function DeskOS:run(initial_mode)
     self.spotify_cues = {}
     self.spotify_track_id = ""
     self.leaderboard_items = nil
+    self.leaderboard_from_file = false
+    self._last_todo_txt_raw = nil
     self.board_scroll_offset = tonumber(self.state.board_scroll_offset) or 0
-    self.leaderboard_title = "BAIS Startup To-Do"
+    self.leaderboard_title = "Startup To-Do"
     self.pc_frame_hash = ""
     self.status_banner = ""
     self.last_clock_min = os.date("%Y-%m-%d %H:%M")
@@ -965,6 +968,9 @@ function DeskOS:handle_tap(x, y)
                 return self:scroll_board(-2)
             elseif id == "board_down" then
                 return self:scroll_board(2)
+            elseif id:match("^todo_row_(%d+)$") then
+                local row_idx = tonumber(id:match("^todo_row_(%d+)$"))
+                return self:toggle_todo_row(row_idx)
             elseif id == "pdf_prev" then
                 http_fetch(SERVER_URL .. "/api/pdfs/select", "POST", { ["content-type"] = "application/json" }, '{"delta":-1}', 0.8)
                 self.pc_frame_hash = ""
@@ -1495,20 +1501,179 @@ function DeskOS:poll_spotify_standalone()
     return false
 end
 
-function DeskOS:poll_leaderboard_standalone()
-    if self.pc_online then
+local function trim_str(s)
+    return (tostring(s or ""):gsub("^%s*(.-)%s*$", "%1"))
+end
+
+local function parse_todo_txt(raw)
+    local clean = tostring(raw or ""):gsub("^\239\187\191", ""):gsub("\r\n", "\n"):gsub("\r", "\n")
+    local items = {}
+    local parsed_title = nil
+    local line_num = 0
+    for line in (clean .. "\n"):gmatch("(.-)\n") do
+        line_num = line_num + 1
+        local trimmed = trim_str(line)
+        if trimmed ~= "" then
+            if trimmed:sub(1, 1) == "#" then
+                local custom_t = trimmed:match("^#%s*[Tt]itle:%s*(.+)$")
+                if custom_t and trim_str(custom_t) ~= "" then
+                    parsed_title = trim_str(custom_t)
+                end
+            else
+                local rest = trimmed
+                local done = false
+                if rest:match("^[%-%*]%s+") then
+                    rest = trim_str(rest:gsub("^[%-%*]%s+", "", 1))
+                end
+                if rest:match("^%[[xX]%]%s*") then
+                    done = true
+                    rest = trim_str(rest:gsub("^%[[xX]%]%s*", "", 1))
+                elseif rest:match("^%[%s*%]%s*") then
+                    done = false
+                    rest = trim_str(rest:gsub("^%[%s*%]%s*", "", 1))
+                elseif rest:match("^[Dd][Oo][Nn][Ee]:%s*") then
+                    done = true
+                    rest = trim_str(rest:gsub("^[Dd][Oo][Nn][Ee]:%s*", "", 1))
+                end
+
+                local parts = {}
+                for seg in (rest .. "|"):gmatch("([^|]*)|") do
+                    table.insert(parts, trim_str(seg))
+                end
+                local name = parts[1] or ""
+                if name ~= "" then
+                    table.insert(items, {
+                        rank = #items + 1,
+                        name = name,
+                        score = parts[2] or "",
+                        subtitle = parts[3] or "",
+                        delta = done and "DONE" or "OPEN",
+                        done = done,
+                        line_index = line_num,
+                    })
+                end
+            end
+        end
+    end
+    return items, parsed_title
+end
+
+local function format_todo_txt_seed(items)
+    local out = {
+        "# Startup To-Do  (edit freely on USB, save, and unplug)",
+        "# Format: [ ] Task title | Schedule or Tag | Short note",
+        "# Tap any task row on the Kindle to toggle [ ] / [x].",
+        "",
+    }
+    for _, t in ipairs(items or {}) do
+        local mark = (t.done == true or tostring(t.delta or ""):upper() == "DONE") and "[x]" or "[ ]"
+        local line = mark .. " " .. trim_str(t.name)
+        local tag = trim_str(t.score)
+        local note = trim_str(t.subtitle)
+        if tag ~= "" or note ~= "" then
+            line = line .. " | " .. tag
+        end
+        if note ~= "" then
+            line = line .. " | " .. note
+        end
+        table.insert(out, line)
+    end
+    return table.concat(out, "\n") .. "\n"
+end
+
+local function toggle_todo_line_text(line, next_done)
+    local lead, body = line:match("^(%s*)(.*)$")
+    lead = lead or ""
+    body = body or ""
+    if next_done then
+        if body:match("%[%s*%]") then
+            return lead .. body:gsub("%[%s*%]", "[x]", 1)
+        elseif body:match("^[%-%*]%s+") then
+            return lead .. body:gsub("^([%-%*]%s+)", "%1[x] ", 1)
+        else
+            return lead .. "[x] " .. trim_str(body)
+        end
+    else
+        if body:match("%[[xX]%]") then
+            return lead .. body:gsub("%[[xX]%]", "[ ]", 1)
+        elseif body:match("^[Dd][Oo][Nn][Ee]:%s*") then
+            return lead .. "[ ] " .. trim_str(body:gsub("^[Dd][Oo][Nn][Ee]:%s*", "", 1))
+        elseif body:match("^[%-%*]%s+") then
+            return lead .. body:gsub("^([%-%*]%s+)", "%1[ ] ", 1)
+        else
+            return lead .. "[ ] " .. trim_str(body)
+        end
+    end
+end
+
+function DeskOS:toggle_todo_row(row_idx)
+    local items = self.leaderboard_items
+    if not items or not items[row_idx] then
+        return false, false
+    end
+    local task = items[row_idx]
+    local next_done = not (task.done == true or tostring(task.delta or ""):upper() == "DONE")
+    task.done = next_done
+    task.delta = next_done and "DONE" or "OPEN"
+
+    local raw = read_file(TODO_TXT_PATH)
+    if raw and task.line_index then
+        local eol = raw:find("\r\n", 1, true) and "\r\n" or "\n"
+        local clean = raw:gsub("\r\n", "\n"):gsub("\r", "\n")
+        local lines = {}
+        for ln in (clean .. "\n"):gmatch("(.-)\n") do
+            table.insert(lines, ln)
+        end
+        -- Remove trailing empty element added by sentinel concatenation if file ended in newline
+        if #lines > 0 and clean:sub(-1) == "\n" and lines[#lines] == "" then
+            table.remove(lines)
+        end
+        if lines[task.line_index] then
+            lines[task.line_index] = toggle_todo_line_text(lines[task.line_index], next_done)
+            local updated_txt = table.concat(lines, eol) .. eol
+            write_file(TODO_TXT_PATH, updated_txt)
+            self._last_todo_txt_raw = updated_txt
+        end
+    else
+        local seeded = format_todo_txt_seed(items)
+        write_file(TODO_TXT_PATH, seeded)
+        self._last_todo_txt_raw = seeded
+    end
+    self.status_banner = (next_done and "Checked: " or "Unchecked: ") .. tostring(task.name or "")
+    return true, false
+end
+
+function DeskOS:poll_leaderboard_standalone(skip_net)
+    local txt_raw = read_file(TODO_TXT_PATH)
+    if txt_raw ~= nil then
+        if txt_raw == self._last_todo_txt_raw and self.leaderboard_items then
+            return false
+        end
+        local parsed_items, parsed_title = parse_todo_txt(txt_raw)
+        self._last_todo_txt_raw = txt_raw
+        self.leaderboard_items = parsed_items
+        self.leaderboard_from_file = true
+        self.leaderboard_title = parsed_title or "Startup To-Do"
+        return true
+    end
+
+    if (not skip_net) and self.pc_online then
         local st, body = http_fetch(SERVER_URL .. "/api/leaderboard", "GET", nil, nil, 1.2)
         if st == 200 and body and #body > 10 then
             local ok, data = pcall(json.decode, body)
             if ok and data and type(data.entries) == "table" then
                 self.leaderboard_items = data.entries
-                self.leaderboard_title = tostring(data.title or "BAIS Startup To-Do")
+                self.leaderboard_title = tostring(data.title or "Startup To-Do")
                 local remote_off = tonumber(data.scroll_offset)
                 if remote_off ~= nil and remote_off ~= self._last_remote_scroll then
                     self._last_remote_scroll = remote_off
                     self.board_scroll_offset = remote_off
                 end
                 write_file(TODO_CACHE_PATH, body)
+                local seed = format_todo_txt_seed(data.entries)
+                write_file(TODO_TXT_PATH, seed)
+                self._last_todo_txt_raw = seed
+                self.leaderboard_from_file = true
                 return true
             end
         end
@@ -1519,11 +1684,19 @@ function DeskOS:poll_leaderboard_standalone()
             local ok_c, parsed_c = pcall(json.decode, cached)
             if ok_c and parsed_c and type(parsed_c.entries) == "table" then
                 self.leaderboard_items = parsed_c.entries
-                self.leaderboard_title = tostring(parsed_c.title or "BAIS Startup To-Do")
+                self.leaderboard_title = tostring(parsed_c.title or "Startup To-Do")
+                local seed = format_todo_txt_seed(parsed_c.entries)
+                write_file(TODO_TXT_PATH, seed)
+                self._last_todo_txt_raw = seed
+                self.leaderboard_from_file = true
                 return true
             end
         end
         self.leaderboard_items = STARTUP_TODOS_DEFAULT
+        local seed = format_todo_txt_seed(STARTUP_TODOS_DEFAULT)
+        write_file(TODO_TXT_PATH, seed)
+        self._last_todo_txt_raw = seed
+        self.leaderboard_from_file = true
         return true
     end
     return false
@@ -1631,9 +1804,10 @@ end
 function DeskOS:render_workspace(bb, W, top_y, work_h, is_land)
     local m = self.state.mode
 
-    -- If PC Studio PNG is available for Spotify / PNG / PDF / To-Do, blit cleanly inside workspace!
-    local has_footer_ctrl = (m == "pdf" or m == "leaderboard")
-    if self.pc_online and self.pc_frame_hash ~= "" and (m == "spotify" or m == "png" or m == "pdf" or m == "leaderboard") then
+    -- If PC Studio PNG is available for Spotify / PNG / PDF, blit cleanly inside workspace.
+    -- To-Do renders natively from editable /mnt/us/desk_hub/todo.txt with direct tap-to-toggle.
+    local has_footer_ctrl = (m == "pdf")
+    if self.pc_online and self.pc_frame_hash ~= "" and (m == "spotify" or m == "png" or m == "pdf") then
         local ok, img_bb = pcall(function()
             return RenderImage:renderImageFile(FRAME_CACHE_TMP, false, W - 24, work_h - (has_footer_ctrl and 78 or 10))
         end)
@@ -1646,10 +1820,6 @@ function DeskOS:render_workspace(bb, W, top_y, work_h, is_land)
                 local font_p = get_font("mono", 14)
                 draw_pill_button(self.hitboxes, bb, 36, top_y + work_h - 70, 240, 60, "< PREV PAGE", false, font_p, "pdf_prev", 12)
                 draw_pill_button(self.hitboxes, bb, W - 276, top_y + work_h - 70, 240, 60, "NEXT PAGE >", false, font_p, "pdf_next", 12)
-            elseif m == "leaderboard" then
-                local font_p = get_font("mono", 14)
-                draw_pill_button(self.hitboxes, bb, 36, top_y + work_h - 70, 240, 60, "^ SCROLL UP", false, font_p, "board_up", 12)
-                draw_pill_button(self.hitboxes, bb, W - 276, top_y + work_h - 70, 240, 60, "SCROLL DOWN v", false, font_p, "board_down", 12)
             end
             return
         end
@@ -1893,14 +2063,18 @@ function DeskOS:render_spotify_standalone(bb, W, top_y, work_h, is_land)
 end
 
 function DeskOS:render_leaderboard_standalone(bb, W, top_y, work_h, is_land)
-    local items = (self.leaderboard_items and #self.leaderboard_items > 0) and self.leaderboard_items or STARTUP_TODOS_DEFAULT
+    if not self.leaderboard_from_file then
+        self:poll_leaderboard_standalone(true)
+    end
+    local items = self.leaderboard_from_file and (self.leaderboard_items or {}) or ((self.leaderboard_items and #self.leaderboard_items > 0) and self.leaderboard_items or STARTUP_TODOS_DEFAULT)
     local total = #items
     local visible_cap = is_land and 8 or 10
     local max_off = math.max(0, total - visible_cap)
     local safe_off = math.max(0, math.min(max_off, tonumber(self.board_scroll_offset) or 0))
     self.board_scroll_offset = safe_off
 
-    local title_txt = (self.leaderboard_title and self.leaderboard_title ~= "BAIS Startup To-Do") and self.leaderboard_title or "Today & Sprint Focus"
+    local raw_title = tostring(self.leaderboard_title or "")
+    local title_txt = (raw_title ~= "" and raw_title ~= "BAIS Startup To-Do" and raw_title ~= "Today & Sprint Focus") and raw_title or "Startup To-Do"
     draw_left_text(bb, 36, top_y + 2, get_font("serif_bold", is_land and 21 or 23), title_txt, BLACK, W - 270)
     local start_num = total > 0 and (safe_off + 1) or 0
     local end_num = math.min(total, safe_off + visible_cap)
@@ -1915,6 +2089,10 @@ function DeskOS:render_leaderboard_standalone(bb, W, top_y, work_h, is_land)
     local ry = top_y + 52
     local rh = is_land and 76 or 84
 
+    if total == 0 then
+        draw_left_text(bb, 36, ry + 20, get_font("serif_italic", 18), "Empty list. Edit desk_hub/todo.txt over USB.", GRAY_DARK, W - 72)
+    end
+
     for idx = safe_off + 1, math.min(total, safe_off + visible_cap) do
         if ry + rh > list_bottom then break end
         local task = items[idx]
@@ -1923,12 +2101,14 @@ function DeskOS:render_leaderboard_standalone(bb, W, top_y, work_h, is_land)
         local fg = is_done and GRAY_MID or BLACK
         local sub_col = is_done and GRAY_MID or GRAY_DARK
 
+        table.insert(self.hitboxes, { id = "todo_row_" .. tostring(idx), x1 = 28, y1 = ry, x2 = W - 28, y2 = ry + rh - 4 })
+
         if is_top then
             bb:paintRoundedRect(28, ry, W - 56, rh - 4, GRAY_LIGHT, 10)
             bb:paintBorder(28, ry, W - 56, rh - 4, 1, GRAY_CARD, 10)
         end
 
-        -- Clean circular checkbox (Things-style aesthetic)
+        -- Clean circular checkbox (tap row to toggle [ ] <-> [x])
         local cbx, cby, cbs = 42, ry + 16, 18
         if is_done then
             bb:paintRoundedRect(cbx, cby, cbs, cbs, GRAY_MID, 9)
@@ -1936,13 +2116,16 @@ function DeskOS:render_leaderboard_standalone(bb, W, top_y, work_h, is_land)
             bb:paintBorder(cbx, cby, cbs, cbs, 2, is_top and BLACK or GRAY_DARK, 9)
         end
 
-        local tag_txt = tostring(task.score or "Today"):upper()
-        local tag_w = math.min(185, measure_text(f_tag, tag_txt) + 8)
-        local tag_x = W - 36 - tag_w
-        draw_left_text(bb, tag_x, ry + 13, f_tag, tag_txt, is_top and BLACK or GRAY_DARK, tag_w)
+        local tag_txt = trim_str(task.score):upper()
+        local tag_x = W - 36
+        if tag_txt ~= "" then
+            local tag_w = math.min(185, measure_text(f_tag, tag_txt) + 8)
+            tag_x = W - 36 - tag_w
+            draw_left_text(bb, tag_x, ry + 13, f_tag, tag_txt, is_top and BLACK or GRAY_DARK, tag_w)
+        end
 
         local text_x = cbx + cbs + 16
-        local max_title_w = math.max(180, (tag_x - 20) - text_x)
+        local max_title_w = math.max(180, (tag_x - 24) - text_x)
         draw_left_text(bb, text_x, ry + 10, f_name, tostring(task.name or ""), fg, max_title_w)
         if tostring(task.subtitle or "") ~= "" then
             draw_left_text(bb, text_x, ry + 42, f_desc, tostring(task.subtitle or ""), sub_col, W - 56 - text_x)
@@ -1956,7 +2139,7 @@ function DeskOS:render_leaderboard_standalone(bb, W, top_y, work_h, is_land)
     local font_p = get_font("mono", 14)
     local btn_y = top_y + work_h - footer_h + 6
     draw_pill_button(self.hitboxes, bb, 28, btn_y, 240, 56, "^ SCROLL UP", safe_off > 0, font_p, "board_up", 12)
-    draw_centered_text(bb, W / 2, btn_y + 18, font_p, "Swipe Up/Down  ·  Focus Queue", GRAY_DARK, W - 540)
+    draw_centered_text(bb, W / 2, btn_y + 18, font_p, "Tap row · todo.txt", GRAY_DARK, W - 540)
     draw_pill_button(self.hitboxes, bb, W - 268, btn_y, 240, 56, "SCROLL DOWN v", safe_off < max_off, font_p, "board_down", 12)
 end
 

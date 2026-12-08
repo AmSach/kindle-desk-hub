@@ -77,7 +77,7 @@ def test_startup_todo_defaults_crud_scroll_and_migration(tmp_path: Path) -> None
     service = LeaderboardService(settings=settings, state_store=store)
 
     snapshot = service.get_snapshot()
-    assert snapshot.title == "Today & Sprint Focus"
+    assert snapshot.title == "Startup To-Do"
     assert snapshot.source_label.startswith("TODO")
     assert len(snapshot.entries) == 16
     assert "P0" in str(snapshot.entries[0]["score"])
@@ -98,7 +98,8 @@ def test_startup_todo_defaults_crud_scroll_and_migration(tmp_path: Path) -> None
 
     # Verify automatic one-time migration of old 4-row demo config files
     legacy_cfg = {
-        "leaderboard_title": "Desk Sprint Leaderboard",
+        "leaderboard_title": "Today & Sprint Focus",
+        "leaderboard_subtitle": "Stay sharp, ship what moves the needle",
         "leaderboard_entries": [
             {"rank": 1, "name": "Kindle PW3 Hub", "score": "1,448 pts", "delta": "+12%", "subtitle": "300 PPI"},
             {"rank": 2, "name": "Spotify Sync Engine", "score": "1,190 pts", "delta": "+8%", "subtitle": "LRCLIB"},
@@ -111,4 +112,5 @@ def test_startup_todo_defaults_crud_scroll_and_migration(tmp_path: Path) -> None
     legacy_settings.runtime_config_path.write_text(json.dumps(legacy_cfg), encoding="utf-8")
     migrated = StateStore(legacy_settings).snapshot()
     assert len(migrated.leaderboard_entries) == 16
-    assert migrated.leaderboard_title == "Today & Sprint Focus"
+    assert migrated.leaderboard_title == "Startup To-Do"
+    assert "todo.txt" in migrated.leaderboard_subtitle

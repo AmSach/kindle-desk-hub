@@ -821,3 +821,47 @@ def test_virtual_kindle_todo_scroll_swipe_and_resume_responsiveness(tmp_path: Pa
     if scratch_dir.is_dir():
         (scratch_dir / "vk_todo_clock_landscape.png").write_bytes(hw.captures["todo_clock_landscape"])
         (scratch_dir / "vk_todo_list_scrolled.png").write_bytes(hw.captures["todo_list_scrolled"])
+
+
+def test_virtual_kindle_editable_todo_txt_and_tap_toggle(tmp_path: Path) -> None:
+    """Verify /mnt/us/desk_hub/todo.txt drives the Kindle checklist and row taps toggle [ ] / [x] in place."""
+    hw = VirtualPW3Hardware(system_brightness=4)
+    lua = _build_virtual_kindle_runtime(hw, tmp_path)
+
+    todo_vfs = tmp_path / "vk_vfs" / "todo.txt"
+    todo_vfs.write_text(
+        "# Title: USB Tasks\r\n"
+        "# Keep this comment line intact\r\n"
+        "[ ] Fix USB flow | Today | Direct Notepad edit\r\n"
+        "[x] Coffee | Done\r\n"
+        "Buy fruit\r\n",
+        encoding="utf-8",
+    )
+
+    lua.execute(
+        f"""
+        local chunk, err = loadfile({json.dumps(str(KINDLE_CLIENT_DIR / "desk_os.lua"))})
+        assert(chunk, err)
+        _G.__active_desk_os = chunk()
+        """
+    )
+
+    hw.tap_queue = [
+        _tap_button("todo_row_1", "custom_todo_initial"),
+        _tap_button("todo_row_3", "custom_todo_after_taps"),
+        _tap_button("exit"),
+    ]
+    exited_to_books = lua.eval('_G.__active_desk_os:run("leaderboard")')
+    assert exited_to_books is False
+    assert lua.eval("_G.__active_desk_os.leaderboard_title") == "USB Tasks"
+    assert int(lua.eval("#_G.__active_desk_os.leaderboard_items")) == 3
+
+    updated_raw = todo_vfs.read_text(encoding="utf-8")
+    assert "# Keep this comment line intact" in updated_raw
+    assert "[x] Fix USB flow | Today | Direct Notepad edit" in updated_raw
+    assert "[x] Coffee | Done" in updated_raw
+    assert "[x] Buy fruit" in updated_raw
+
+    scratch_dir = Path("C:/Users/amans/.gemini/antigravity/brain/56a2b34e-2009-4d1f-904f-1f7439e88e73/scratch")
+    if scratch_dir.is_dir():
+        (scratch_dir / "vk_todo_custom_txt.png").write_bytes(hw.captures["custom_todo_after_taps"])

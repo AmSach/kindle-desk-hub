@@ -1105,11 +1105,11 @@ def create_app(
 
     @app.post("/api/todos/reset")
     def reset_startup_todos() -> dict[str, object]:
-        """Restore the curated prioritized BAIS Startup To-Do list cleanly."""
+        """Restore the default Startup To-Do list cleanly."""
         updated = state_store.update(
             leaderboard_source="custom",
-            leaderboard_title="BAIS Startup To-Do",
-            leaderboard_subtitle="Prioritized Execution Queue (P0 -> Sprints)",
+            leaderboard_title="Startup To-Do",
+            leaderboard_subtitle="Edit desk_hub/todo.txt on USB or manage here",
             leaderboard_entries=default_startup_todos(),
             board_scroll_offset=0,
         )

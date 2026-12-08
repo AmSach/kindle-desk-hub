@@ -116,10 +116,10 @@ def default_startup_todos() -> list[dict[str, object]]:
         },
         {
             "rank": 9,
-            "name": "Sprint 3: Buying-committee graph model (A1)",
+            "name": "Sprint 3: Buying-committee model (A1)",
             "score": "Wk 5-6 · S3",
             "delta": "CORE",
-            "subtitle": "Spot hidden stakeholders & champion shifts across enterprise deals",
+            "subtitle": "Heterogeneous GNN & champion shift predictor",
             "done": False,
         },
         {
@@ -183,6 +183,24 @@ def default_startup_todos() -> list[dict[str, object]]:
 
 def _migrate_legacy_board_defaults(loaded_state: RuntimeState) -> None:
     """Upgrade untouched legacy placeholder or v1 verbose boards once cleanly."""
+    # Step 1: Remove stale or corny default headings across persisted configs.
+    corny_titles = {"", "Desk Sprint Leaderboard", "BAIS Startup To-Do", "Today & Sprint Focus"}
+    if loaded_state.leaderboard_title in corny_titles:
+        loaded_state.leaderboard_title = "Startup To-Do"
+    corny_subs = {
+        "",
+        "Updated live via Kindle Desk Hub",
+        "Prioritized Execution Queue (P0 -> Sprints)",
+        "Stay sharp, ship what moves the needle",
+    }
+    if loaded_state.leaderboard_subtitle in corny_subs:
+        loaded_state.leaderboard_subtitle = "Edit desk_hub/todo.txt on USB or manage here"
+
+    # Step 2: Keep Sprint 3 headline within portrait margin width.
+    for entry in loaded_state.leaderboard_entries:
+        if isinstance(entry, dict) and entry.get("name") == "Sprint 3: Buying-committee graph model (A1)":
+            entry["name"] = "Sprint 3: Buying-committee model (A1)"
+
     existing_names = {
         str(entry.get("name", ""))
         for entry in loaded_state.leaderboard_entries
@@ -192,10 +210,6 @@ def _migrate_legacy_board_defaults(loaded_state: RuntimeState) -> None:
         return
     loaded_state.leaderboard_entries = default_startup_todos()
     loaded_state.board_scroll_offset = 0
-    if loaded_state.leaderboard_title in ("", "Desk Sprint Leaderboard", "BAIS Startup To-Do"):
-        loaded_state.leaderboard_title = "Today & Sprint Focus"
-    if loaded_state.leaderboard_subtitle in ("", "Updated live via Kindle Desk Hub", "Prioritized Execution Queue (P0 -> Sprints)"):
-        loaded_state.leaderboard_subtitle = "Stay sharp, ship what moves the needle"
 
 
 @dataclass
@@ -221,8 +235,8 @@ class RuntimeState:
     spotify_token_expires_at: float = 0.0
     spotify_sp_dc_cookie: str = ""
     leaderboard_source: Literal["custom", "github", "json_url"] = "custom"
-    leaderboard_title: str = "Today & Sprint Focus"
-    leaderboard_subtitle: str = "Stay sharp, ship what moves the needle"
+    leaderboard_title: str = "Startup To-Do"
+    leaderboard_subtitle: str = "Edit desk_hub/todo.txt on USB or manage here"
     leaderboard_github_query: str = "topic:e-ink"
     leaderboard_json_url: str = ""
     leaderboard_entries: list[dict[str, object]] = field(default_factory=default_startup_todos)
