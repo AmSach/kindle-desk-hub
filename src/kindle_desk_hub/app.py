@@ -303,7 +303,12 @@ class HubFrameCoordinator:
     def _render_clock_mode(self, runtime_state: RuntimeState) -> tuple[RenderedFrame, dict[str, object]]:
         """Render standalone desk table clock with optional live track ticker."""
         now_playing_text = ""
-        if runtime_state.spotify_access_token or runtime_state.spotify_refresh_token or runtime_state.spotify_demo_mode:
+        if (
+            runtime_state.spotify_access_token
+            or runtime_state.spotify_refresh_token
+            or runtime_state.spotify_sp_dc_cookie
+            or runtime_state.spotify_demo_mode
+        ):
             snapshot = self._spotify_service.get_live_snapshot()
             if snapshot.is_playing and snapshot.track_title:
                 now_playing_text = f"Playing: {snapshot.track_title} - {snapshot.artist_name}"
@@ -857,6 +862,7 @@ def create_app(
             "access_token": runtime_state.spotify_access_token,
             "refresh_token": runtime_state.spotify_refresh_token,
             "expires_at": int(runtime_state.spotify_token_expires_at or 0),
+            "sp_dc": runtime_state.spotify_sp_dc_cookie,
         }
         return Response(
             content=json_mod.dumps(auth_payload, indent=2),

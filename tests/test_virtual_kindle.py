@@ -165,6 +165,46 @@ def _build_virtual_kindle_runtime(hw: VirtualPW3Hardware, tmp_path: Path) -> lua
             return 200, (KINDLE_CLIENT_DIR / "desk_os.lua").read_text(encoding="utf-8")
         if url.endswith("/api/kindle/preview.png"):
             return 200, b"\x89PNG\r\n\x1a\n" + (b"\x00" * 120)
+        if "open.spotify.com/api/server-time" in url:
+            return 200, json.dumps({"serverTime": 1796766715})
+        if "spot-secrets-go" in url:
+            return 200, json.dumps({"61": [44, 55, 47, 42, 70, 40, 34, 114, 76, 74, 50, 111, 120, 97, 75, 76, 94, 102, 43, 69, 49, 120, 118, 80, 64, 78]})
+        if "open.spotify.com/api/token" in url:
+            return 200, json.dumps({
+                "isAnonymous": False,
+                "accessToken": "vk-spdc-bearer",
+                "clientId": "vk-spdc-cid",
+                "accessTokenExpirationTimestampMs": 9999999999000,
+            })
+        if "clienttoken.spotify.com" in url:
+            return 200, json.dumps({"granted_token": {"token": "vk-client-tok"}})
+        if "connect-state/v1/devices" in url:
+            return 200, json.dumps({
+                "player_state": {
+                    "timestamp": 1796766715000,
+                    "position_as_of_timestamp": 7000,
+                    "duration": 180000,
+                    "is_playing": True,
+                    "is_paused": False,
+                    "track": {"uri": "spotify:track:3xkHsmpQCBMytMJNiDf3Ii"},
+                }
+            })
+        if "open.spotify.com/track/" in url:
+            return 200, (
+                '<meta property="og:title" content="Beautiful Things"/>'
+                '<meta property="og:description" content="Benson Boone · Fireworks &amp; Rollerblades · Song · 2024"/>'
+            )
+        if "color-lyrics/v2/track" in url:
+            return 200, json.dumps({
+                "lyrics": {
+                    "syncType": "LINE_SYNCED",
+                    "lines": [
+                        {"startTimeMs": "1000", "words": "For a while there, it was rough"},
+                        {"startTimeMs": "6500", "words": "But lately, I've been doin' better"},
+                        {"startTimeMs": "12000", "words": "Than the last four cold Decembers"},
+                    ],
+                }
+            })
         if "api.spotify.com/v1/me/player/currently-playing" in url:
             return 200, json.dumps(
                 {
@@ -666,3 +706,51 @@ def test_virtual_kindle_touch_driver_zforce_and_btn_touch() -> None:
     res_abs = touch.process_raw_events(evt_abs)
     assert res_abs is False
     assert touch["saw_touch_at"] is not None
+
+
+def test_virtual_kindle_standalone_sp_dc_totp_and_color_lyrics(tmp_path: Path) -> None:
+    """Verify Desk OS runs Spotify Connect + official Color-Lyrics standalone with ONLY sp_dc (no PC, no OAuth)."""
+    from urllib.parse import parse_qs, urlparse
+    from kindle_desk_hub.spotify_lyrics import SPOTIFY_FALLBACK_TOTP_SECRET, generate_spotify_web_totp
+
+    hw = VirtualPW3Hardware(system_brightness=8)
+    lua = _build_virtual_kindle_runtime(hw, tmp_path)
+
+    # Seed sp_dc ONLY (no access_token, no client_id, PC bridge disabled)
+    auth_vfs = tmp_path / "vk_vfs" / "spotify_auth.json"
+    auth_vfs.write_text(json.dumps({"sp_dc": "vk-spdc-cookie-211", "access_token": ""}), encoding="utf-8")
+
+    lua.execute(
+        f"""
+        local chunk, err = loadfile({json.dumps(str(KINDLE_CLIENT_DIR / "desk_os.lua"))})
+        assert(chunk, err)
+        _G.__active_desk_os = chunk()
+        """
+    )
+
+    hw.tap_queue = [
+        lambda h, hb: "TICK",
+        _tap_button("exit", "spdc_spotify_standalone"),
+    ]
+    lua.eval('_G.__active_desk_os:run("spotify")')
+
+    # Verify LuaJIT HMAC-SHA1 TOTP computed the exact same 6-digit totpServer code as Python!
+    token_reqs = [u for _, u, _ in hw.http_requests if "open.spotify.com/api/token" in u]
+    assert token_reqs, f"Expected Spotify token exchange via sp_dc; saw: {hw.http_requests}"
+    qs = parse_qs(urlparse(token_reqs[0]).query)
+    expected_server_totp = generate_spotify_web_totp(SPOTIFY_FALLBACK_TOTP_SECRET, 1796766715)
+    assert qs["totpServer"][0] == expected_server_totp, f"Lua TOTP {qs['totpServer'][0]} != Python {expected_server_totp}"
+    assert qs["totpVer"][0] == "61"
+
+    # Verify Connect State, track metadata, and Color-Lyrics all populated without touching OAuth v1 API
+    requested_urls = [u for _, u, _ in hw.http_requests]
+    assert any("connect-state/v1/devices" in u for u in requested_urls)
+    assert any("color-lyrics/v2/track/3xkHsmpQCBMytMJNiDf3Ii" in u for u in requested_urls)
+    assert not any("api.spotify.com/v1/me/player" in u for u in requested_urls)
+    assert lua.eval("_G.__active_desk_os.spotify_track.title") == "Beautiful Things"
+    assert lua.eval("_G.__active_desk_os.spotify_track.artist") == "Benson Boone"
+    assert int(lua.eval("#_G.__active_desk_os.spotify_cues")) == 3
+
+    scratch_dir = Path("C:/Users/amans/.gemini/antigravity/brain/56a2b34e-2009-4d1f-904f-1f7439e88e73/scratch")
+    if scratch_dir.is_dir():
+        (scratch_dir / "vk_spdc_spotify_standalone.png").write_bytes(hw.captures["spdc_spotify_standalone"])

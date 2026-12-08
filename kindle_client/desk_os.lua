@@ -285,6 +285,112 @@ local function save_spotify_auth(auth_tbl)
     if ok and encoded then write_file(SPOTIFY_AUTH_PATH, encoded) end
 end
 
+local bit = require("bit")
+local WEB_PLAYER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+local FALLBACK_TOTP_VER = "61"
+local FALLBACK_TOTP_SECRET = { 44, 55, 47, 42, 70, 40, 34, 114, 76, 74, 50, 111, 120, 97, 75, 76, 94, 102, 43, 69, 49, 120, 118, 80, 64, 78 }
+
+local function sha1_raw(msg)
+    local band, bor, bxor, bnot = bit.band, bit.bor, bit.bxor, bit.bnot
+    local lshift, rshift, rol = bit.lshift, bit.rshift, bit.rol
+    local msg_len = #msg
+    local bit_len = msg_len * 8
+    local pad_len = (56 - ((msg_len + 1) % 64)) % 64
+    local hi_len = math.floor(bit_len / 4294967296)
+    local lo_len = bit_len % 4294967296
+    local padded = msg .. "\128" .. string.rep("\0", pad_len)
+        .. string.char(
+            band(rshift(hi_len, 24), 255), band(rshift(hi_len, 16), 255),
+            band(rshift(hi_len, 8), 255), band(hi_len, 255),
+            band(rshift(lo_len, 24), 255), band(rshift(lo_len, 16), 255),
+            band(rshift(lo_len, 8), 255), band(lo_len, 255)
+        )
+    local h0, h1, h2, h3, h4 = 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0
+    local w = {}
+    for chunk = 1, #padded, 64 do
+        for i = 0, 15 do
+            local idx = chunk + (i * 4)
+            local b1, b2, b3, b4 = padded:byte(idx, idx + 3)
+            w[i] = bor(lshift(b1, 24), lshift(b2, 16), lshift(b3, 8), b4)
+        end
+        for i = 16, 79 do
+            w[i] = rol(bxor(w[i - 3], w[i - 8], w[i - 14], w[i - 16]), 1)
+        end
+        local a, b, c, d, e = h0, h1, h2, h3, h4
+        for i = 0, 79 do
+            local f, k
+            if i <= 19 then
+                f = bor(band(b, c), band(bnot(b), d))
+                k = 0x5A827999
+            elseif i <= 39 then
+                f = bxor(b, c, d)
+                k = 0x6ED9EBA1
+            elseif i <= 59 then
+                f = bor(band(b, c), band(b, d), band(c, d))
+                k = 0x8F1BBCDC
+            else
+                f = bxor(b, c, d)
+                k = 0xCA62C1D6
+            end
+            local tmp = band(rol(a, 5) + f + e + k + w[i], 0xFFFFFFFF)
+            e, d, c, b, a = d, c, rol(b, 30), a, tmp
+        end
+        h0 = band(h0 + a, 0xFFFFFFFF)
+        h1 = band(h1 + b, 0xFFFFFFFF)
+        h2 = band(h2 + c, 0xFFFFFFFF)
+        h3 = band(h3 + d, 0xFFFFFFFF)
+        h4 = band(h4 + e, 0xFFFFFFFF)
+    end
+    local out = {}
+    for _, h in ipairs({ h0, h1, h2, h3, h4 }) do
+        out[#out + 1] = string.char(
+            band(rshift(h, 24), 255), band(rshift(h, 16), 255),
+            band(rshift(h, 8), 255), band(h, 255)
+        )
+    end
+    return table.concat(out)
+end
+
+local function hmac_sha1_raw(key, msg)
+    local bxor = bit.bxor
+    if #key > 64 then key = sha1_raw(key) end
+    if #key < 64 then key = key .. string.rep("\0", 64 - #key) end
+    local opad, ipad = {}, {}
+    for i = 1, 64 do
+        local kb = key:byte(i)
+        opad[i] = string.char(bxor(kb, 0x5C))
+        ipad[i] = string.char(bxor(kb, 0x36))
+    end
+    return sha1_raw(table.concat(opad) .. sha1_raw(table.concat(ipad) .. msg))
+end
+
+local function generate_spotify_totp(secret_bytes, ts_sec)
+    local bxor, band, lshift, bor = bit.bxor, bit.band, bit.lshift, bit.bor
+    local digits = {}
+    for i, val in ipairs(secret_bytes) do
+        digits[i] = tostring(bxor(val, ((i - 1) % 33) + 9))
+    end
+    local key_str = table.concat(digits)
+    local counter = math.floor((tonumber(ts_sec) or os.time()) / 30)
+    local lo = counter % 4294967296
+    local msg = string.char(
+        0, 0, 0, 0,
+        math.floor(lo / 16777216) % 256,
+        math.floor(lo / 65536) % 256,
+        math.floor(lo / 256) % 256,
+        lo % 256
+    )
+    local dig = hmac_sha1_raw(key_str, msg)
+    local off = band(dig:byte(20), 0x0F) + 1
+    local b1, b2, b3, b4 = dig:byte(off, off + 3)
+    local code_int = band(bor(lshift(b1, 24), lshift(b2, 16), lshift(b3, 8), b4), 0x7FFFFFFF)
+    return string.format("%06d", code_int % 1000000)
+end
+
+local function html_unescape(s)
+    return tostring(s or ""):gsub("&amp;", "&"):gsub("&#x27;", "'"):gsub("&#39;", "'"):gsub("&quot;", '"')
+end
+
 local function parse_lrc(lrc_text)
     local cues = {}
     if not lrc_text then return cues end
@@ -790,8 +896,240 @@ function DeskOS:background_tick()
     return false, false
 end
 
+function DeskOS:ensure_sp_dc_tokens(sp_dc_cookie)
+    local now_s = os.time()
+    if self.sp_web_token and self.sp_client_token and (self.sp_web_exp or 0) > (now_s + 60) then
+        return self.sp_web_token, self.sp_client_token
+    end
+
+    local cookie_hdrs = {
+        ["Cookie"] = "sp_dc=" .. tostring(sp_dc_cookie),
+        ["User-Agent"] = WEB_PLAYER_UA,
+        ["Referer"] = "https://open.spotify.com/",
+        ["Origin"] = "https://open.spotify.com",
+    }
+    local st_t, body_t = http_fetch("https://open.spotify.com/api/server-time", "GET", cookie_hdrs, nil, 2.5)
+    if st_t ~= 200 then
+        HTTPS_COOLDOWN_UNTIL = now_s + 12
+        return nil, nil
+    end
+    local ok_t, tj = pcall(json.decode, body_t)
+    local server_time = (ok_t and tj and tonumber(tj.serverTime)) or now_s
+    self.sp_clock_offset_ms = (server_time - now_s) * 1000
+
+    local totp_ver, sec_bytes = FALLBACK_TOTP_VER, FALLBACK_TOTP_SECRET
+    local sec_cache = read_file("/var/tmp/desk_sp_secrets.json")
+    if not sec_cache then
+        local st_m, body_m = http_fetch("https://raw.githubusercontent.com/xyloflake/spot-secrets-go/refs/heads/main/secrets/secretDict.json", "GET", nil, nil, 2.0)
+        if st_m == 200 and body_m and #body_m > 10 then
+            write_file("/var/tmp/desk_sp_secrets.json", body_m)
+            sec_cache = body_m
+        end
+    end
+    if sec_cache then
+        local ok_s, sd = pcall(json.decode, sec_cache)
+        if ok_s and type(sd) == "table" then
+            local best_v = 0
+            for k, v in pairs(sd) do
+                local kn = tonumber(k) or 0
+                if kn > best_v and type(v) == "table" and #v > 0 then
+                    best_v = kn
+                    totp_ver = tostring(k)
+                    sec_bytes = v
+                end
+            end
+        end
+    end
+
+    local code_loc = generate_spotify_totp(sec_bytes, now_s)
+    local code_srv = generate_spotify_totp(sec_bytes, server_time)
+    local tok_url = string.format(
+        "https://open.spotify.com/api/token?reason=init&productType=web-player&totp=%s&totpServer=%s&totpVer=%s",
+        code_loc, code_srv, totp_ver
+    )
+    local st_tok, body_tok = http_fetch(tok_url, "GET", cookie_hdrs, nil, 2.5)
+    if st_tok ~= 200 then
+        HTTPS_COOLDOWN_UNTIL = now_s + 12
+        return nil, nil
+    end
+    local ok_tk, tkj = pcall(json.decode, body_tok)
+    if not ok_tk or not tkj or not tkj.accessToken or tkj.accessToken == "" then
+        return nil, nil
+    end
+
+    local access_tok = tostring(tkj.accessToken)
+    local cid = tostring(tkj.clientId or "")
+    local exp_ms = tonumber(tkj.accessTokenExpirationTimestampMs) or 0
+    local client_tok = ""
+    if cid ~= "" then
+        local ct_body = json.encode({
+            client_data = {
+                client_version = "1.2.52.442",
+                client_id = cid,
+                js_sdk_data = { device_brand = "unknown", device_model = "unknown", os = "windows", os_version = "NT 10.0" },
+            },
+        })
+        local st_ct, body_ct = http_fetch(
+            "https://clienttoken.spotify.com/v1/clienttoken",
+            "POST",
+            { ["Accept"] = "application/json", ["Content-Type"] = "application/json" },
+            ct_body,
+            2.5
+        )
+        if st_ct == 200 and body_ct then
+            local ok_c, ctj = pcall(json.decode, body_ct)
+            if ok_c and ctj and ctj.granted_token and ctj.granted_token.token then
+                client_tok = tostring(ctj.granted_token.token)
+            end
+        end
+    end
+
+    self.sp_web_token = access_tok
+    self.sp_client_token = client_tok
+    self.sp_web_exp = (exp_ms > 0) and math.floor(exp_ms / 1000) or (now_s + 1800)
+    return access_tok, client_tok
+end
+
+function DeskOS:fetch_sp_dc_color_lyrics(tid, web_tok, client_tok)
+    local cache_path = LYRICS_CACHE_DIR .. "/sp_" .. tostring(tid) .. ".json"
+    local cached_raw = read_file(cache_path)
+    if cached_raw then
+        local ok_c, parsed_c = pcall(json.decode, cached_raw)
+        if ok_c and type(parsed_c) == "table" and #parsed_c > 0 then return parsed_c end
+    end
+
+    local hdrs = {
+        ["Authorization"] = "Bearer " .. web_tok,
+        ["app-platform"] = "WebPlayer",
+        ["User-Agent"] = WEB_PLAYER_UA,
+    }
+    if client_tok and client_tok ~= "" then hdrs["client-token"] = client_tok end
+    local st, body = http_fetch(
+        "https://spclient.wg.spotify.com/color-lyrics/v2/track/" .. url_encode(tid) .. "?format=json&market=from_token",
+        "GET", hdrs, nil, 2.5
+    )
+    local cues = {}
+    if st == 200 and body and #body > 10 then
+        local ok, lyr = pcall(json.decode, body)
+        local lines = (ok and lyr and lyr.lyrics and lyr.lyrics.lines) or {}
+        for _, line_obj in ipairs(lines) do
+            local txt = tostring(line_obj.words or ""):gsub("^%s+", ""):gsub("%s+$", "")
+            if txt ~= "" then
+                table.insert(cues, { start_ms = tonumber(line_obj.startTimeMs) or 0, text = txt })
+            end
+        end
+    end
+    if #cues > 0 then
+        local ok_enc, enc = pcall(json.encode, cues)
+        if ok_enc and enc then write_file(cache_path, enc) end
+    end
+    return cues
+end
+
+function DeskOS:resolve_sp_dc_track_meta(tid)
+    self._track_meta_cache = self._track_meta_cache or {}
+    if self._track_meta_cache[tid] then
+        return self._track_meta_cache[tid]
+    end
+    local meta = { title = "Spotify Connect", artist = "Spotify", album = "" }
+    local st, body = http_fetch("https://open.spotify.com/track/" .. url_encode(tid), "GET", { ["User-Agent"] = WEB_PLAYER_UA }, nil, 2.5)
+    if st == 200 and body then
+        local raw_t = body:match('<meta[^>]+property="og:title"[^>]+content="([^"]+)"')
+            or body:match('<meta[^>]+content="([^"]+)"[^>]+property="og:title"')
+        local raw_d = body:match('<meta[^>]+property="og:description"[^>]+content="([^"]+)"')
+            or body:match('<meta[^>]+content="([^"]+)"[^>]+property="og:description"')
+        if raw_t and raw_t ~= "" then meta.title = html_unescape(raw_t) end
+        if raw_d and raw_d ~= "" then
+            local parts = {}
+            local full_d = html_unescape(raw_d)
+            local search_pos = 1
+            while true do
+                local s_idx, e_idx = full_d:find(" · ", search_pos, true)
+                local chunk = s_idx and full_d:sub(search_pos, s_idx - 1) or full_d:sub(search_pos)
+                local cleaned = chunk:gsub("^%s+", ""):gsub("%s+$", "")
+                if cleaned ~= "" then table.insert(parts, cleaned) end
+                if not s_idx then break end
+                search_pos = e_idx + 1
+            end
+            if parts[1] then meta.artist = parts[1] end
+            if parts[2] and parts[2]:lower() ~= "song" and parts[2]:lower() ~= "single" then
+                meta.album = parts[2]
+            end
+        end
+    end
+    self._track_meta_cache[tid] = meta
+    return meta
+end
+
+function DeskOS:poll_spotify_sp_dc(sp_dc_cookie)
+    local web_tok, client_tok = self:ensure_sp_dc_tokens(sp_dc_cookie)
+    if not web_tok then return false end
+
+    local hdrs = {
+        ["Authorization"] = "Bearer " .. web_tok,
+        ["app-platform"] = "WebPlayer",
+        ["Accept"] = "application/json",
+        ["Content-Type"] = "application/json",
+        ["User-Agent"] = WEB_PLAYER_UA,
+        ["x-spotify-connection-id"] = "kindle_desk_os_conn_1",
+    }
+    if client_tok and client_tok ~= "" then hdrs["client-token"] = client_tok end
+
+    local cs_body = '{"member_type":"CONNECT_STATE","device":{"device_info":{"capabilities":{"can_be_player":false,"hidden":true}}}}'
+    local st, body = http_fetch(
+        "https://gue1-spclient.spotify.com/connect-state/v1/devices/hobs_kindle_desk_hub_01",
+        "PUT", hdrs, cs_body, 2.5
+    )
+    if st == 401 then
+        self.sp_web_token = nil
+        return false
+    end
+    if st ~= 200 or not body or #body < 10 then
+        HTTPS_COOLDOWN_UNTIL = os.time() + 10
+        return false
+    end
+
+    local ok, payload = pcall(json.decode, body)
+    local ps = (ok and payload and payload.player_state) or nil
+    local track_uri = ps and ps.track and tostring(ps.track.uri or "") or ""
+    local tid = track_uri:match("spotify:track:([%w]+)")
+    if not tid then return false end
+
+    local meta = self:resolve_sp_dc_track_meta(tid)
+    local dur_ms = math.max(1, tonumber(ps.duration) or 1)
+    local base_pos = tonumber(ps.position_as_of_timestamp) or 0
+    local cs_ts = tonumber(ps.timestamp) or 0
+    local is_play = (ps.is_playing == true) and not (ps.is_paused == true)
+    local now_ms = (os.time() * 1000) + (self.sp_clock_offset_ms or 0)
+    local elapsed_ms = (is_play and cs_ts > 0) and math.max(0, now_ms - cs_ts) or 0
+    local prog_ms = math.min(dur_ms, base_pos + elapsed_ms)
+
+    if tid ~= self.spotify_track_id then
+        local cues = self:fetch_sp_dc_color_lyrics(tid, web_tok, client_tok)
+        if #cues == 0 then
+            cues = fetch_lrclib_cues(meta.title, meta.artist, meta.album, dur_ms)
+        end
+        self.spotify_cues = cues
+        self.spotify_track_id = tid
+    end
+    self.spotify_track = {
+        title = meta.title,
+        artist = meta.artist,
+        album = meta.album,
+        progress_ms = prog_ms,
+        duration_ms = dur_ms,
+        is_playing = is_play,
+    }
+    return true
+end
+
 function DeskOS:poll_spotify_standalone()
     local auth = load_spotify_auth()
+    if auth.sp_dc and auth.sp_dc ~= "" then
+        if self:poll_spotify_sp_dc(auth.sp_dc) then
+            return true
+        end
+    end
     if not auth.access_token or auth.access_token == "" then
         return false
     end

@@ -88,6 +88,7 @@ def write_standalone_spotify_auth(desk_hub_dir: Path, settings: AppSettings) -> 
         "access_token": runtime_state.spotify_access_token,
         "refresh_token": runtime_state.spotify_refresh_token,
         "expires_at": int(runtime_state.spotify_token_expires_at or 0),
+        "sp_dc": runtime_state.spotify_sp_dc_cookie,
     }
     (desk_hub_dir / "spotify_auth.json").write_bytes(json.dumps(auth_payload, indent=2).encode("utf-8"))
 

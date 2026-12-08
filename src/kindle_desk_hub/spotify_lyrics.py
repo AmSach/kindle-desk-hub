@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
+import html
 import json
 import re
 import secrets
+import struct
 import threading
 import time
 from dataclasses import dataclass
@@ -24,7 +27,17 @@ from kindle_desk_hub.windows_media import LocalMediaState, read_local_spotify_sm
 
 SPOTIFY_ACCOUNTS_BASE = "https://accounts.spotify.com"
 SPOTIFY_API_BASE = "https://api.spotify.com/v1"
-SPOTIFY_WEB_TOKEN_URL = "https://open.spotify.com/get_access_token?reason=transport&productType=web_player"
+SPOTIFY_SERVER_TIME_URL = "https://open.spotify.com/api/server-time"
+SPOTIFY_WEB_API_TOKEN_URL = "https://open.spotify.com/api/token"
+SPOTIFY_CLIENT_TOKEN_URL = "https://clienttoken.spotify.com/v1/clienttoken"
+SPOTIFY_CONNECT_STATE_URL = "https://gue1-spclient.spotify.com/connect-state/v1/devices/hobs_kindle_desk_hub_01"
+SPOTIFY_SECRETS_MIRROR_URL = "https://raw.githubusercontent.com/xyloflake/spot-secrets-go/refs/heads/main/secrets/secretDict.json"
+SPOTIFY_WEB_PLAYER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+SPOTIFY_FALLBACK_TOTP_VER = "61"
+SPOTIFY_FALLBACK_TOTP_SECRET = [44, 55, 47, 42, 70, 40, 34, 114, 76, 74, 50, 111, 120, 97, 75, 76, 94, 102, 43, 69, 49, 120, 118, 80, 64, 78]
 SPOTIFY_COLOR_LYRICS_URL = "https://spclient.wg.spotify.com/color-lyrics/v2/track"
 LRCLIB_API_URL = "https://lrclib.net/api/get"
 LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
@@ -97,6 +110,16 @@ def find_active_lyric_index(cues: list[LyricCue], progress_ms: int) -> int:
         else:
             break
     return active_idx
+
+
+def generate_spotify_web_totp(secret_bytes: list[int], timestamp_seconds: int) -> str:
+    """Compute a 6-digit Spotify Web Player TOTP from obfuscated secret byte vector."""
+    decoded_digits = "".join(str(byte_val ^ ((idx % 33) + 9)) for idx, byte_val in enumerate(secret_bytes))
+    counter_bytes = struct.pack(">Q", int(timestamp_seconds) // 30)
+    hmac_digest = hmac.new(decoded_digits.encode("utf-8"), counter_bytes, hashlib.sha1).digest()
+    offset = hmac_digest[-1] & 0x0F
+    binary_code = struct.unpack(">I", hmac_digest[offset : offset + 4])[0] & 0x7FFFFFFF
+    return f"{binary_code % 1000000:06d}"
 
 
 def generate_pkce_pair() -> tuple[str, str]:
@@ -219,8 +242,11 @@ class SpotifyLyricsService:
         self._last_playback_fetched_epoch: float = 0.0
         self._memory_lyrics_cache: dict[str, tuple[str, list[LyricCue]]] = {}
         self._memory_artwork_cache: dict[str, tuple[bytes | None, str]] = {}
+        self._memory_track_info_cache: dict[str, tuple[str, str, str, str]] = {}
         self._web_token: str = ""
+        self._web_client_token: str = ""
         self._web_token_expires_at: float = 0.0
+        self._totp_secrets_cache: dict[str, list[int]] | None = None
         self._demo_started_epoch: float = time.time()
 
     def _run_get(self, url: str, headers: dict[str, str] | None = None, params: dict[str, object] | None = None) -> httpx.Response:
@@ -401,11 +427,16 @@ class SpotifyLyricsService:
             else self._poll_local_windows_media()
         )
 
-        # Step 4: If OAuth was idle or errored, try Windows SMTC before falling back to Demo.
+        # Step 4: If OAuth was idle/absent, try Windows SMTC then sp_dc Connect State directly.
         if has_oauth_creds and fresh_snapshot.lyrics_source in ("IDLE", "NONE", "ERROR"):
             local_snapshot = self._poll_local_windows_media()
             if local_snapshot is not None:
                 fresh_snapshot = local_snapshot
+
+        if (fresh_snapshot is None or fresh_snapshot.lyrics_source in ("IDLE", "NONE", "ERROR")) and runtime_state.spotify_sp_dc_cookie:
+            cookie_snapshot = self._poll_sp_dc_connect_state(runtime_state.spotify_sp_dc_cookie)
+            if cookie_snapshot is not None:
+                fresh_snapshot = cookie_snapshot
 
         if fresh_snapshot is None:
             demo_snapshot = self.get_demo_snapshot()
@@ -693,35 +724,263 @@ class SpotifyLyricsService:
 
         return resolved_source, resolved_cues
 
+    def _run_json_request(
+        self,
+        method: str,
+        url: str,
+        headers: dict[str, str] | None = None,
+        params: dict[str, object] | None = None,
+        json_body: dict[str, object] | None = None,
+    ) -> httpx.Response:
+        """Execute HTTP method with optional JSON body via injected client or short-lived client."""
+        if self._http_client is not None:
+            return self._http_client.request(
+                method,
+                url,
+                headers=headers,
+                params=params,
+                json=json_body,
+                timeout=8.0,
+            )
+        with httpx.Client(timeout=8.0) as local_client:
+            return local_client.request(method, url, headers=headers, params=params, json=json_body)
+
+    def _select_totp_secret(self) -> tuple[str, list[int]]:
+        """Return latest (version_key, secret_bytes) from cache, mirror, or baked v61 fallback."""
+        if not self._totp_secrets_cache:
+            self._totp_secrets_cache = self._fetch_totp_secrets_from_mirror()
+        if self._totp_secrets_cache:
+            latest_version = str(max(int(key) for key in self._totp_secrets_cache))
+            return latest_version, self._totp_secrets_cache[latest_version]
+        return SPOTIFY_FALLBACK_TOTP_VER, SPOTIFY_FALLBACK_TOTP_SECRET
+
+    def _fetch_totp_secrets_from_mirror(self) -> dict[str, list[int]] | None:
+        """Fetch public TOTP version vectors when reachable."""
+        try:
+            mirror_resp = self._run_get(SPOTIFY_SECRETS_MIRROR_URL)
+            if mirror_resp.status_code != 200:
+                return None
+            mirror_data = mirror_resp.json()
+            if not isinstance(mirror_data, dict) or not mirror_data:
+                return None
+            return {
+                str(key): [int(item) for item in value]
+                for key, value in mirror_data.items()
+                if isinstance(value, list) and value
+            }
+        except (httpx.HTTPError, ValueError, TypeError):
+            return None
+
+    def _ensure_sp_dc_web_tokens(self, sp_dc_cookie: str) -> tuple[str, str]:
+        """Exchange an active sp_dc cookie via TOTP (or legacy web endpoint) for tokens."""
+        now_epoch = time.time()
+        if self._web_token and (self._web_client_token or self._http_client is not None) and now_epoch < self._web_token_expires_at - 60:
+            return self._web_token, self._web_client_token
+
+        cookie_headers = {
+            "Cookie": f"sp_dc={sp_dc_cookie}",
+            "User-Agent": SPOTIFY_WEB_PLAYER_UA,
+            "Referer": "https://open.spotify.com/",
+            "Origin": "https://open.spotify.com",
+        }
+        time_resp = self._run_get(SPOTIFY_SERVER_TIME_URL, headers=cookie_headers)
+        if time_resp.status_code == 200:
+            server_time = int(time_resp.json().get("serverTime") or now_epoch)
+            totp_ver, secret_bytes = self._select_totp_secret()
+            token_resp = self._run_get(
+                SPOTIFY_WEB_API_TOKEN_URL,
+                headers=cookie_headers,
+                params={
+                    "reason": "init",
+                    "productType": "web-player",
+                    "totp": generate_spotify_web_totp(secret_bytes, int(now_epoch)),
+                    "totpServer": generate_spotify_web_totp(secret_bytes, server_time),
+                    "totpVer": totp_ver,
+                },
+            )
+        else:
+            token_resp = self._run_get(
+                "https://open.spotify.com/get_access_token?reason=transport&productType=web_player",
+                headers={"Cookie": f"sp_dc={sp_dc_cookie}", "User-Agent": "Mozilla/5.0"},
+            )
+
+        if token_resp.status_code >= 400:
+            return "", ""
+        token_json = token_resp.json()
+        access_token = str(token_json.get("accessToken") or "")
+        client_id = str(token_json.get("clientId") or "")
+        expires_ms = int(token_json.get("accessTokenExpirationTimestampMs") or 0)
+        if not access_token:
+            return "", ""
+
+        client_token = self._request_spotify_client_token(client_id) if client_id else ""
+        self._web_token = access_token
+        self._web_client_token = client_token
+        self._web_token_expires_at = expires_ms / 1000.0 if expires_ms else (now_epoch + 1800)
+        return self._web_token, self._web_client_token
+
+    def _request_spotify_client_token(self, client_id: str) -> str:
+        """Fetch optional Spotify Web Player client-token when client_id is returned."""
+        ct_payload = {
+            "client_data": {
+                "client_version": "1.2.52.442",
+                "client_id": client_id,
+                "js_sdk_data": {
+                    "device_brand": "unknown",
+                    "device_model": "unknown",
+                    "os": "windows",
+                    "os_version": "NT 10.0",
+                },
+            }
+        }
+        ct_resp = self._run_json_request(
+            "POST",
+            SPOTIFY_CLIENT_TOKEN_URL,
+            headers={"Accept": "application/json", "Content-Type": "application/json"},
+            json_body=ct_payload,
+        )
+        if ct_resp.status_code != 200:
+            return ""
+        return str((ct_resp.json().get("granted_token") or {}).get("token") or "")
+
+    def _resolve_public_track_meta(self, track_id: str) -> tuple[str, str, str, str]:
+        """Resolve public track title, artist, album, and release year without OAuth scopes."""
+        if track_id in self._memory_track_info_cache:
+            return self._memory_track_info_cache[track_id]
+
+        raw_html = self._fetch_public_track_html(track_id)
+        parsed = self._parse_open_graph_track_meta(raw_html) if raw_html else ("Spotify Track", "Spotify", "", "")
+        self._memory_track_info_cache[track_id] = parsed
+        return parsed
+
+    def _fetch_public_track_html(self, track_id: str) -> str:
+        """Download public Open Graph HTML page for a Spotify track ID safely."""
+        try:
+            page_resp = self._run_get(
+                f"https://open.spotify.com/track/{track_id}",
+                headers={"User-Agent": SPOTIFY_WEB_PLAYER_UA},
+            )
+            return page_resp.text if page_resp.status_code == 200 else ""
+        except httpx.HTTPError:
+            return ""
+
+    @staticmethod
+    def _parse_open_graph_track_meta(raw_html: str) -> tuple[str, str, str, str]:
+        """Extract title, artist, album, and year from Open Graph meta tags."""
+        title = "Spotify Track"
+        artist = "Spotify"
+        album = ""
+        meta_line = ""
+        title_match = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', raw_html)
+        desc_match = re.search(r'<meta[^>]+property="og:description"[^>]+content="([^"]+)"', raw_html)
+        if title_match:
+            title = html.unescape(title_match.group(1)).strip() or title
+        if desc_match:
+            desc_parts = [html.unescape(item).strip() for item in desc_match.group(1).split("·")]
+            if desc_parts:
+                artist = desc_parts[0] or artist
+            if len(desc_parts) >= 2 and desc_parts[1].lower() not in ("song", "single"):
+                album = desc_parts[1]
+            if len(desc_parts) >= 4 and desc_parts[3].isdigit():
+                meta_line = f"{desc_parts[3]}   |   SPOTIFY CONNECT"
+        return title, artist, album, meta_line
+
+    def _poll_sp_dc_connect_state(self, sp_dc_cookie: str) -> PlaybackSnapshot | None:
+        """Read currently active Spotify playback via sp_dc Connect State without OAuth tokens."""
+        try:
+            web_token, client_token = self._ensure_sp_dc_web_tokens(sp_dc_cookie)
+            if not web_token:
+                return None
+
+            req_headers = {
+                "Authorization": f"Bearer {web_token}",
+                "User-Agent": SPOTIFY_WEB_PLAYER_UA,
+                "app-platform": "WebPlayer",
+                "Accept": "application/json",
+                "x-spotify-connection-id": "kindle_desk_os_conn_1",
+            }
+            if client_token:
+                req_headers["client-token"] = client_token
+
+            cs_resp = self._run_json_request(
+                "PUT",
+                SPOTIFY_CONNECT_STATE_URL,
+                headers=req_headers,
+                json_body={
+                    "member_type": "CONNECT_STATE",
+                    "device": {"device_info": {"capabilities": {"can_be_player": False, "hidden": True}}},
+                },
+            )
+            if cs_resp.status_code == 401:
+                self._web_token = ""
+                return None
+            if cs_resp.status_code >= 400:
+                return None
+
+            player_state = cs_resp.json().get("player_state") or {}
+            track_obj = player_state.get("track") or {}
+            track_uri = str(track_obj.get("uri") or "")
+            if not track_uri.startswith("spotify:track:"):
+                return None
+
+            track_id = track_uri.rsplit(":", 1)[-1]
+            track_title, artist_name, album_name, meta_line = self._resolve_public_track_meta(track_id)
+            duration_ms = max(1, int(player_state.get("duration") or 1))
+            base_pos = int(player_state.get("position_as_of_timestamp") or 0)
+            state_ts = int(player_state.get("timestamp") or 0)
+            is_playing = bool(player_state.get("is_playing")) and not bool(player_state.get("is_paused"))
+            elapsed_ms = max(0, int(time.time() * 1000) - state_ts) if (is_playing and state_ts > 0) else 0
+            progress_ms = min(duration_ms, base_pos + elapsed_ms)
+
+            lyrics_source, lyric_cues = self.resolve_synced_lyrics(
+                track_id=track_id,
+                track_title=track_title,
+                artist_name=artist_name,
+                album_name=album_name,
+                duration_ms=duration_ms,
+                sp_dc_cookie=sp_dc_cookie,
+            )
+            cover_bytes, artwork_meta = self._resolve_track_artwork_and_meta(
+                cache_slug=track_id,
+                track_title=track_title,
+                artist_name=artist_name,
+            )
+            return PlaybackSnapshot(
+                track_id=track_id,
+                track_title=track_title,
+                artist_name=artist_name,
+                album_name=album_name,
+                progress_ms=progress_ms,
+                duration_ms=duration_ms,
+                is_playing=is_playing,
+                lyrics_source=lyrics_source,
+                cues=lyric_cues,
+                active_index=find_active_lyric_index(lyric_cues, progress_ms),
+                status_notice="Spotify Connect (sp_dc)" if lyric_cues else "Playing via sp_dc.",
+                cover_image_bytes=cover_bytes,
+                track_meta_line=artwork_meta or meta_line,
+            )
+        except (httpx.HTTPError, ValueError, TypeError):
+            return None
+
     def _fetch_spotify_internal_lyrics(self, track_id: str, sp_dc_cookie: str) -> list[LyricCue]:
         """Fetch timed lyrics using the user's optional sp_dc web player cookie."""
         try:
-            now_epoch = time.time()
-            if not self._web_token or now_epoch >= self._web_token_expires_at - 60:
-                token_resp = self._run_get(
-                    SPOTIFY_WEB_TOKEN_URL,
-                    headers={
-                        "Cookie": f"sp_dc={sp_dc_cookie}",
-                        "User-Agent": "Mozilla/5.0",
-                    },
-                )
-                if token_resp.status_code >= 400:
-                    return []
-                token_json = token_resp.json()
-                self._web_token = str(token_json.get("accessToken", ""))
-                expires_ms = int(token_json.get("accessTokenExpirationTimestampMs", 0))
-                self._web_token_expires_at = expires_ms / 1000.0 if expires_ms else (now_epoch + 1800)
-
-            if not self._web_token:
+            web_token, client_token = self._ensure_sp_dc_web_tokens(sp_dc_cookie)
+            if not web_token:
                 return []
+
+            req_headers = {
+                "Authorization": f"Bearer {web_token}",
+                "app-platform": "WebPlayer",
+                "User-Agent": SPOTIFY_WEB_PLAYER_UA,
+            }
+            if client_token:
+                req_headers["client-token"] = client_token
 
             lyrics_resp = self._run_get(
                 f"{SPOTIFY_COLOR_LYRICS_URL}/{track_id}",
-                headers={
-                    "Authorization": f"Bearer {self._web_token}",
-                    "app-platform": "WebPlayer",
-                    "User-Agent": "Mozilla/5.0",
-                },
+                headers=req_headers,
                 params={"format": "json", "market": "from_token"},
             )
             if lyrics_resp.status_code >= 400:
