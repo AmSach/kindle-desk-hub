@@ -77,7 +77,7 @@ def test_startup_todo_defaults_crud_scroll_and_migration(tmp_path: Path) -> None
     service = LeaderboardService(settings=settings, state_store=store)
 
     snapshot = service.get_snapshot()
-    assert snapshot.title == "BAIS Startup To-Do"
+    assert snapshot.title == "Today & Sprint Focus"
     assert snapshot.source_label.startswith("TODO")
     assert len(snapshot.entries) == 16
     assert "P0" in str(snapshot.entries[0]["score"])
@@ -111,4 +111,4 @@ def test_startup_todo_defaults_crud_scroll_and_migration(tmp_path: Path) -> None
     legacy_settings.runtime_config_path.write_text(json.dumps(legacy_cfg), encoding="utf-8")
     migrated = StateStore(legacy_settings).snapshot()
     assert len(migrated.leaderboard_entries) == 16
-    assert migrated.leaderboard_title == "BAIS Startup To-Do"
+    assert migrated.leaderboard_title == "Today & Sprint Focus"

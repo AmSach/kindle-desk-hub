@@ -438,11 +438,11 @@ def _measure_stanza_items(
     is_landscape: bool,
 ) -> list[_MeasuredStanzaItem]:
     """Pre-measure edge-to-edge scaled lyric items with tight natural line rhythm."""
-    font_inactive = load_font(50 if is_landscape else 56, "serif")
-    font_past = load_font(44 if is_landscape else 50, "serif_italic")
-    font_active = load_font(58 if is_landscape else 64, "serif_bold")
-    step_inactive = 52 if is_landscape else 58
-    step_active = 62 if is_landscape else 68
+    font_inactive = load_font(56 if is_landscape else 62, "serif")
+    font_past = load_font(50 if is_landscape else 56, "serif_italic")
+    font_active = load_font(64 if is_landscape else 70, "serif_bold")
+    step_inactive = 58 if is_landscape else 64
+    step_active = 66 if is_landscape else 72
     pill_pad_y = 14 if is_landscape else 16
 
     items: list[_MeasuredStanzaItem] = []
@@ -864,20 +864,20 @@ def render_leaderboard_frame(
     orientation: OrientationMode = "portrait",
     scroll_offset: int = 0,
 ) -> RenderedFrame:
-    """Render a refined editorial 300 PPI e-ink checklist or leaderboard without heavy clutter."""
+    """Render an airy Things-style 300 PPI e-ink checklist designed for calm daily focus."""
     canvas_width, canvas_height = resolve_canvas_dimensions(screen_width, screen_height, orientation)
     is_landscape = orientation != "portrait"
     canvas = Image.new("L", (canvas_width, canvas_height), 255)
     draw_context = ImageDraw.Draw(canvas)
-    horizontal_margin = 36
+    horizontal_margin = 44 if is_landscape else 40
     usable_width = canvas_width - (horizontal_margin * 2)
 
     all_entries = list(entries)
     total_count = len(all_entries)
-    row_height = 80 if is_landscape else 86
-    row_gap = 2
+    row_height = 78 if is_landscape else 86
+    row_gap = 4
 
-    header_prefix = "STARTUP TO-DO" if "TODO" in source_label.upper() else "LEADERBOARD"
+    header_prefix = "FOCUS QUEUE" if "TODO" in source_label.upper() else "LEADERBOARD"
     cursor_y = draw_header_bar(
         draw_context=draw_context,
         canvas_width=canvas_width,
@@ -886,21 +886,21 @@ def render_leaderboard_frame(
         compact_vertical=is_landscape,
     )
 
-    font_title = load_font(42 if is_landscape else 46, "serif_bold")
-    font_sub = load_font(24 if is_landscape else 26, "serif_italic")
-    safe_title = truncate_line_with_ellipsis(draw_context, title or "BAIS Startup To-Do", font_title, usable_width)
+    font_title = load_font(44 if is_landscape else 48, "serif_bold")
+    font_sub = load_font(23 if is_landscape else 25, "serif_italic")
+    safe_title = truncate_line_with_ellipsis(draw_context, title or "Today & Sprint Focus", font_title, usable_width - 180)
     draw_context.text((horizontal_margin, cursor_y), safe_title, font=font_title, fill=10)
     cursor_y += 50 if is_landscape else 56
 
     safe_sub = truncate_line_with_ellipsis(draw_context, subtitle or "", font_sub, usable_width)
     if safe_sub:
-        draw_context.text((horizontal_margin, cursor_y), safe_sub, font=font_sub, fill=90)
-        cursor_y += 32 if is_landscape else 36
+        draw_context.text((horizontal_margin, cursor_y), safe_sub, font=font_sub, fill=95)
+        cursor_y += 30 if is_landscape else 34
 
-    draw_context.line([(horizontal_margin, cursor_y), (canvas_width - horizontal_margin, cursor_y)], fill=60, width=2)
-    cursor_y += 10
+    draw_context.line([(horizontal_margin, cursor_y + 4), (canvas_width - horizontal_margin, cursor_y + 4)], fill=40, width=2)
+    cursor_y += 14
 
-    footer_reserved = 62 if total_count > 0 else 28
+    footer_reserved = 60 if total_count > 0 else 28
     avail_list_height = (canvas_height - footer_reserved) - cursor_y
     visible_capacity = max(1, (avail_list_height + row_gap) // (row_height + row_gap))
     max_offset = max(0, total_count - visible_capacity)
@@ -908,8 +908,8 @@ def render_leaderboard_frame(
     visible_entries = all_entries[clamped_offset : clamped_offset + visible_capacity]
 
     if not visible_entries:
-        empty_font = load_font(34, "serif")
-        draw_context.text((horizontal_margin, cursor_y + 36), "No Startup To-Do tasks configured yet.", font=empty_font, fill=85)
+        empty_font = load_font(34, "serif_italic")
+        draw_context.text((horizontal_margin, cursor_y + 40), "Nothing left in your queue. Take a breather.", font=empty_font, fill=85)
     else:
         _draw_leaderboard_rows(
             draw_context=draw_context,
@@ -953,15 +953,15 @@ def _draw_scroll_footer(
     max_offset: int,
     is_landscape: bool,
 ) -> None:
-    """Draw compact pagination footer with visible range and Kindle scroll prompt."""
-    footer_y = canvas_height - 46
-    draw_context.line([(horizontal_margin, footer_y - 12), (canvas_width - horizontal_margin, footer_y - 12)], fill=175, width=1)
-    font_hint = load_font(23 if is_landscape else 24, "mono")
+    """Draw delicate pagination footer with visible range and gesture hint."""
+    footer_y = canvas_height - 44
+    draw_context.line([(horizontal_margin, footer_y - 12), (canvas_width - horizontal_margin, footer_y - 12)], fill=195, width=1)
+    font_hint = load_font(22 if is_landscape else 23, "mono")
     start_num = clamped_offset + 1
     end_num = clamped_offset + shown_count
-    more_hint = "Swipe Up/Down or tap ^ / v" if max_offset > 0 else "End of queue"
-    hint_line = f"Items {start_num}-{end_num} of {total_count}  |  {more_hint}"
-    draw_context.text((horizontal_margin, footer_y), hint_line, font=font_hint, fill=75)
+    more_hint = "Swipe up or down for more" if max_offset > 0 else "End of list"
+    hint_line = f"{start_num}-{end_num} of {total_count}  ·  {more_hint}"
+    draw_context.text((horizontal_margin, footer_y), hint_line, font=font_hint, fill=90)
 
 
 def _draw_leaderboard_rows(
@@ -974,9 +974,9 @@ def _draw_leaderboard_rows(
     is_landscape: bool,
     global_offset: int = 0,
 ) -> None:
-    """Draw compact editorial checklist rows stopping cleanly before bottom bar."""
-    row_height = 80 if is_landscape else 86
-    row_gap = 2
+    """Draw calm editorial notebook task rows stopping cleanly before footer."""
+    row_height = 78 if is_landscape else 86
+    row_gap = 4
     cursor_y = start_y
 
     for row_position, entry_item in enumerate(entries):
@@ -1007,71 +1007,82 @@ def _draw_single_board_row(
     usable_width: int,
     is_landscape: bool,
 ) -> None:
-    """Render one crisp minimalist task row with non-overlapping pill and refined typography."""
-    font_rank = load_font(22 if is_landscape else 23, "mono")
-    font_name = load_font(28 if is_landscape else 30, "bold")
-    font_detail = load_font(20 if is_landscape else 21, "regular")
-    font_score = load_font(21 if is_landscape else 22, "mono")
-    font_delta = load_font(18 if is_landscape else 19, "mono")
+    """Render one calm circular-checkbox notebook task row with subtle warm accents."""
+    font_name = load_font(28 if is_landscape else 30, "serif_bold")
+    font_detail = load_font(21 if is_landscape else 22, "serif_italic")
+    font_tag = load_font(20 if is_landscape else 21, "mono")
+    font_meta = load_font(18 if is_landscape else 19, "mono")
 
-    row_rank = int(entry_item.get("rank", global_index + 1))  # type: ignore[arg-type]
-    row_name = str(entry_item.get("name", "Unknown"))
-    row_score = str(entry_item.get("score", "0"))
+    row_name = str(entry_item.get("name", "Untitled Task"))
+    row_score = str(entry_item.get("score", "Today"))
     row_delta = str(entry_item.get("delta", ""))
     row_subtitle = str(entry_item.get("subtitle", ""))
     is_done = bool(entry_item.get("done", False)) or row_delta.upper() == "DONE"
-    is_top_priority = (global_index == 0) and (not is_done)
+    is_focus_item = (global_index == 0) and (not is_done)
 
-    text_primary = 130 if is_done else 12
-    text_secondary = 155 if is_done else 88
+    text_primary = 140 if is_done else 12
+    text_secondary = 165 if is_done else 88
 
-    if is_top_priority:
-        draw_context.rectangle([horizontal_margin, cursor_y, horizontal_margin + usable_width, cursor_y + row_height - 2], fill=247)
-        draw_context.rectangle([horizontal_margin, cursor_y + 8, horizontal_margin + 5, cursor_y + row_height - 10], fill=15)
+    if is_focus_item:
+        draw_context.rounded_rectangle(
+            [horizontal_margin - 10, cursor_y, horizontal_margin + usable_width + 10, cursor_y + row_height - 2],
+            radius=12,
+            fill=247,
+            outline=210,
+            width=1,
+        )
 
-    # Crisp vector checkbox + zero-padded rank index on the left
-    box_x = horizontal_margin + 14
-    box_y = cursor_y + 15
-    box_size = 20
+    # Tactile circular checkbox on left (Things 3 editorial aesthetic)
+    circle_r = 11
+    circle_cx = horizontal_margin + 14
+    circle_cy = cursor_y + 23
     if is_done:
-        draw_context.rounded_rectangle([box_x, box_y, box_x + box_size, box_y + box_size], radius=4, fill=80)
-        draw_context.line([(box_x + 4, box_y + 10), (box_x + 8, box_y + 15), (box_x + 16, box_y + 5)], fill=255, width=2)
+        draw_context.ellipse([circle_cx - circle_r, circle_cy - circle_r, circle_cx + circle_r, circle_cy + circle_r], fill=75)
+        draw_context.line(
+            [(circle_cx - 5, circle_cy), (circle_cx - 1, circle_cy + 5), (circle_cx + 6, circle_cy - 5)],
+            fill=255,
+            width=2,
+        )
     else:
-        draw_context.rounded_rectangle([box_x, box_y, box_x + box_size, box_y + box_size], radius=4, outline=30, width=2)
+        ring_color = 20 if is_focus_item else 85
+        draw_context.ellipse(
+            [circle_cx - circle_r, circle_cy - circle_r, circle_cx + circle_r, circle_cy + circle_r],
+            outline=ring_color,
+            width=2,
+        )
 
-    rank_text = f"{row_rank:02d}"
-    draw_context.text((box_x + box_size + 12, cursor_y + 13), rank_text, font=font_rank, fill=95)
+    # Soft right-aligned schedule/horizon metadata without heavy pill clutter
+    tag_text = truncate_line_with_ellipsis(draw_context, row_score.upper(), font_tag, 195)
+    tag_box = draw_context.textbbox((0, 0), tag_text, font=font_tag)
+    tag_x = horizontal_margin + usable_width - 8 - (tag_box[2] - tag_box[0])
+    draw_context.text((tag_x, cursor_y + 13), tag_text, font=font_tag, fill=35 if is_focus_item else 100)
 
-    # Right priority pill + subtle timeframe metadata in fixed reserved column
-    pill_text = truncate_line_with_ellipsis(draw_context, row_score, font_score, 196)
-    pill_box = draw_context.textbbox((0, 0), pill_text, font=font_score)
-    pill_w = (pill_box[2] - pill_box[0]) + 18
-    pill_x = horizontal_margin + usable_width - 10 - pill_w
-    pill_fill = 235 if is_top_priority else 255
-    draw_context.rounded_rectangle([pill_x, cursor_y + 10, pill_x + pill_w, cursor_y + 39], radius=8, fill=pill_fill, outline=170, width=1)
-    draw_context.text((pill_x + 9, cursor_y + 13), pill_text, font=font_score, fill=35 if not is_done else 120)
+    if row_delta and row_delta.upper() != "OPEN":
+        meta_box = draw_context.textbbox((0, 0), row_delta.upper(), font=font_meta)
+        meta_x = horizontal_margin + usable_width - 8 - (meta_box[2] - meta_box[0])
+        draw_context.text((meta_x, cursor_y + 42), row_delta.upper(), font=font_meta, fill=145)
 
-    if row_delta:
-        delta_box = draw_context.textbbox((0, 0), row_delta, font=font_delta)
-        delta_x = horizontal_margin + usable_width - 12 - (delta_box[2] - delta_box[0])
-        draw_context.text((delta_x, cursor_y + 46), row_delta, font=font_delta, fill=text_secondary)
-
-    # Left-aligned task headline & detail strictly bounded before right badge column
-    text_left_x = box_x + box_size + 52
-    name_max_width = max(180, (pill_x - 22) - text_left_x)
+    # Human task headline + calm italic note with ample margin before right column
+    text_left_x = horizontal_margin + 42
+    name_max_width = max(180, (tag_x - 28) - text_left_x)
     safe_name = truncate_line_with_ellipsis(draw_context, row_name, font_name, name_max_width)
-    draw_context.text((text_left_x, cursor_y + 11), safe_name, font=font_name, fill=text_primary)
+    draw_context.text((text_left_x, cursor_y + 9), safe_name, font=font_name, fill=text_primary)
     if is_done:
-        struck_box = draw_context.textbbox((text_left_x, cursor_y + 11), safe_name, font=font_name)
+        struck_box = draw_context.textbbox((text_left_x, cursor_y + 9), safe_name, font=font_name)
         strike_y = (struck_box[1] + struck_box[3]) // 2
-        draw_context.line([(struck_box[0], strike_y), (struck_box[2], strike_y)], fill=125, width=2)
+        draw_context.line([(struck_box[0], strike_y), (struck_box[2], strike_y)], fill=135, width=2)
 
     if row_subtitle:
         sub_max_width = max(180, (horizontal_margin + usable_width - 110) - text_left_x)
         safe_detail = truncate_line_with_ellipsis(draw_context, row_subtitle, font_detail, sub_max_width)
-        draw_context.text((text_left_x, cursor_y + 45), safe_detail, font=font_detail, fill=text_secondary)
+        draw_context.text((text_left_x, cursor_y + 44), safe_detail, font=font_detail, fill=text_secondary)
 
-    draw_context.line([(horizontal_margin + 12, cursor_y + row_height - 1), (horizontal_margin + usable_width - 12, cursor_y + row_height - 1)], fill=215, width=1)
+    if not is_focus_item:
+        draw_context.line(
+            [(text_left_x, cursor_y + row_height - 1), (horizontal_margin + usable_width - 8, cursor_y + row_height - 1)],
+            fill=225,
+            width=1,
+        )
 
 
 def render_hosted_image_frame(

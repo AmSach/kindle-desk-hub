@@ -110,22 +110,22 @@ local function get_quotes_bank()
 end
 
 local STARTUP_TODOS_DEFAULT = {
-    { rank = 1, name = "Clean Sandbox untracked files & tag v2.10.2", score = "P0 | Git", delta = "OPEN", subtitle = "Inspect Handwritten_Foundations.* & catboost_info/ in Startup smth smth", done = false },
-    { rank = 2, name = "Push rebased BAIS CI workflows (b06983b, 80ef665)", score = "P0 | CI", delta = "OPEN", subtitle = "Push .github/workflows/ci.yml with workflow scope PAT & clean dirty diff", done = false },
-    { rank = 3, name = "Update Engine README & pyproject for v6.1.0", score = "P0 | Docs", delta = "OPEN", subtitle = "Document linked A1->A2->A3, 17 corpora, 27 roles, 3.42 MB ckpts", done = false },
-    { rank = 4, name = "Run full train.py + 8/8 ci_preflight.py gate", score = "P0 | Gate", delta = "OPEN", subtitle = "Enforce CausalForestDML n_jobs=1 / LOKY_MAX_CPU_COUNT=1 pre-release", done = false },
-    { rank = 5, name = "Publish open-source D2 Offer Protocol spec draft", score = "P0 | D2", delta = "OPEN", subtitle = "JSON-LD 1.1 + Ed25519 cryptographically signed offer schema on GitHub", done = false },
-    { rank = 6, name = "Port remaining SEC XBRL cost-floor helpers to Engine", score = "P1 | Bridge", delta = "OPEN", subtitle = "Complete Startup_Sandbox -> bais-a1-a2-engine harmonization bridge", done = false },
-    { rank = 7, name = "Sprint 1: Unified Event Schema + Kafka + F3 RLS", score = "S1 | Infra", delta = "Wk 1-2", subtitle = "Pydantic v2 contracts, Redpanda/Kafka bus & PostgreSQL tenant firewall", done = false },
-    { rank = 8, name = "Sprint 2: H1 Entity Resolution & H3 Feast Store", score = "S2 | Data", delta = "Wk 3-4", subtitle = "LSH blocking + Neo4j graph sync + DuckDB point-in-time feature store", done = false },
-    { rank = 9, name = "Sprint 3: A1 Buying-Committee Graph Transformer", score = "S3 | Core A1", delta = "Wk 5-6", subtitle = "Heterogeneous edge-type GNN + latent stakeholder predictor (r > 0.45)", done = false },
-    { rank = 10, name = "Sprint 4: A2 Neural CDE + Conformal ETA Engine", score = "S4 | Core A2", delta = "Wk 7-8", subtitle = "S4/Mamba continuous buyer intent + >= 90% split-conformal close ETA", done = false },
-    { rank = 11, name = "Sprint 5: A4 Hawkes Burnout & Silence Guardrail", score = "S5 | Core A4", delta = "Wk 9-10", subtitle = "Multivariate self-exciting fatigue hazard & < 0.2 safe_contact_budget", done = false },
-    { rank = 12, name = "Sprint 6: G3 Deep Survival Deal Slippage Detector", score = "S6 | Core G3", delta = "Wk 11-12", subtitle = "Competing risks DeepHit flagging slippage >= 14d pre-Q-end (AUC>0.82)", done = false },
-    { rank = 13, name = "Sprint 7: G2 Hierarchical Bayesian Forecaster", score = "S7 | Core G2", delta = "Wk 13-14", subtitle = "PyMC partial-pooling quota distributions + Conformal 90% revenue band", done = false },
-    { rank = 14, name = "Sprint 8: H5 TreeSHAP/DiCE & F4 ADWIN Drift Guard", score = "S8 | XAI", delta = "Wk 15-16", subtitle = "Sub-45ms p99 explainer reason codes + e-values covariate drift alerts", done = false },
-    { rank = 15, name = "Sprints 9-11: C3 Uplift, C4 Whittle & E1 CVaR", score = "S9-11 | MVP", delta = "Wk 17-22", subtitle = "CausalForestDML discounting, fatigue bandit & < 15s Morning Briefing", done = false },
-    { rank = 16, name = "Sprint 12: Alpha Hardening, SOC2/DPDP & 3 Pilots", score = "S12 | Launch", delta = "Wk 23-24", subtitle = "1k rep / 5k ep load test, red-team F3 & onboard 3 Pilot B2B SaaS teams", done = false },
+    { rank = 1, name = "Clean up Sandbox repo & tag v2.10", score = "Today · P0", delta = "OPEN", subtitle = "Sort handwritten analytics notes & training logs, then freeze archive tag", done = false },
+    { rank = 2, name = "Push CI workflows on Engine", score = "Today · P0", delta = "OPEN", subtitle = "Land rebased workflow checks with clean YAML configuration", done = false },
+    { rank = 3, name = "Refresh Engine README & package metadata", score = "Today · P0", delta = "OPEN", subtitle = "Document linked v6.1.0 architecture, 17 corpora & test coverage", done = false },
+    { rank = 4, name = "Run full model training & preflight checks", score = "This Week · P0", delta = "OPEN", subtitle = "Verify all 8 preflight checks cleanly before next release cut", done = false },
+    { rank = 5, name = "Draft open D2 Offer Protocol spec", score = "This Week · P0", delta = "OPEN", subtitle = "Publish clean signed JSON-LD offer schema for public feedback", done = false },
+    { rank = 6, name = "Port XBRL cost-floor helpers to Engine", score = "Next · P1", delta = "OPEN", subtitle = "Move remaining public filing normalizers over from Sandbox", done = false },
+    { rank = 7, name = "Sprint 1: Event backbone & tenant isolation", score = "Wk 1-2 · S1", delta = "INFRA", subtitle = "Unified event contracts, Kafka stream & row-level tenant firewall", done = false },
+    { rank = 8, name = "Sprint 2: Entity resolution & feature store", score = "Wk 3-4 · S2", delta = "DATA", subtitle = "Account matching, graph sync & point-in-time feature pipelines", done = false },
+    { rank = 9, name = "Sprint 3: Buying-committee graph model (A1)", score = "Wk 5-6 · S3", delta = "CORE", subtitle = "Spot hidden stakeholders & champion shifts across enterprise deals", done = false },
+    { rank = 10, name = "Sprint 4: Intent curves & closing ETA (A2)", score = "Wk 7-8 · S4", delta = "CORE", subtitle = "Track continuous buyer momentum with calibrated close windows", done = false },
+    { rank = 11, name = "Sprint 5: Outreach fatigue & silence guard", score = "Wk 9-10 · S5", delta = "GUARD", subtitle = "Protect buyer attention with safe touch cadence limits", done = false },
+    { rank = 12, name = "Sprint 6: Early deal slippage radar (G3)", score = "Wk 11-12 · S6", delta = "RISK", subtitle = "Flag stalling deals 14+ days before quarter-end slips", done = false },
+    { rank = 13, name = "Sprint 7: Bayesian revenue forecast (G2)", score = "Wk 13-14 · S7", delta = "FORECAST", subtitle = "Defensible rep & team quota probability bands", done = false },
+    { rank = 14, name = "Sprint 8: Reason codes & drift watch", score = "Wk 15-16 · S8", delta = "XAI", subtitle = "Clear human explanations on every score plus live drift alerts", done = false },
+    { rank = 15, name = "Sprints 9-11: Uplift, bandits & briefing", score = "Wk 17-22 · MVP", delta = "ACTION", subtitle = "Discount lift policy & fast 15-second morning founder digest", done = false },
+    { rank = 16, name = "Sprint 12: Harden infra & launch 3 pilots", score = "Wk 23-24 · ALPHA", delta = "LAUNCH", subtitle = "Load test pipeline, red-team isolation & onboard first 3 B2B teams", done = false },
 }
 
 os.execute("mkdir -p " .. LYRICS_CACHE_DIR .. " >/dev/null 2>&1")
@@ -1248,15 +1248,39 @@ function DeskOS:fetch_sp_dc_color_lyrics(tid, web_tok, client_tok)
     return cues
 end
 
+local function format_mmss(ms_val)
+    local total_sec = math.max(0, math.floor((tonumber(ms_val) or 0) / 1000))
+    local mins = math.floor(total_sec / 60)
+    local secs = total_sec % 60
+    return string.format("%d:%02d", mins, secs)
+end
+
+function DeskOS:ensure_track_cover(tid, cover_url)
+    if not cover_url or cover_url == "" then return nil end
+    local cover_path = LYRICS_CACHE_DIR .. "/cover_" .. tostring(tid) .. ".jpg"
+    local existing = io.open(cover_path, "rb")
+    if existing then
+        local sz = existing:seek("end") or 0
+        existing:close()
+        if sz > 500 then return cover_path end
+    end
+    local st, bytes = http_fetch(cover_url, "GET", { ["User-Agent"] = WEB_PLAYER_UA }, nil, 2.5)
+    if st == 200 and bytes and #bytes > 500 then
+        write_file(cover_path, bytes)
+        return cover_path
+    end
+    return nil
+end
+
 function DeskOS:resolve_sp_dc_track_meta(tid)
     self._track_meta_cache = self._track_meta_cache or {}
     if self._track_meta_cache[tid] then
         return self._track_meta_cache[tid]
     end
-    local meta = { title = "Spotify Track", artist = "Spotify", album = "" }
+    local meta = { title = "Spotify Track", artist = "Spotify", album = "", year = "", cover_url = "", cover_path = nil }
     local resolved = false
 
-    -- Step 1: Primary lightweight /embed/track/ JSON (__NEXT_DATA__) which contains title & artists cleanly.
+    -- Step 1: Primary lightweight /embed/track/ JSON (__NEXT_DATA__) which contains title, artists, year, and cover URL.
     local st_emb, body_emb = http_fetch("https://open.spotify.com/embed/track/" .. url_encode(tid), "GET", { ["User-Agent"] = WEB_PLAYER_UA }, nil, 2.2)
     if st_emb == 200 and body_emb then
         local json_raw = body_emb:match('<script[^>]+id="__NEXT_DATA__"[^>]*>(.-)</script>')
@@ -1274,6 +1298,13 @@ function DeskOS:resolve_sp_dc_track_meta(tid)
                     end
                     if #names > 0 then meta.artist = table.concat(names, ", ") end
                 end
+                local rel_iso = ent.releaseDate and tostring(ent.releaseDate.isoString or "") or ""
+                if #rel_iso >= 4 then meta.year = rel_iso:sub(1, 4) end
+                local imgs = ent.visualIdentity and ent.visualIdentity.image
+                if type(imgs) == "table" and #imgs > 0 then
+                    local picked = imgs[2] or imgs[1]
+                    if picked and picked.url then meta.cover_url = tostring(picked.url) end
+                end
                 resolved = true
             end
         end
@@ -1287,10 +1318,12 @@ function DeskOS:resolve_sp_dc_track_meta(tid)
                 or body:match('<meta[^>]+content="([^"]+)"[^>]+property="og:title"')
             local raw_d = body:match('<meta[^>]+property="og:description"[^>]+content="([^"]+)"')
                 or body:match('<meta[^>]+content="([^"]+)"[^>]+property="og:description"')
+            local raw_img = body:match('<meta[^>]+property="og:image"[^>]+content="([^"]+)"')
             if raw_t and raw_t ~= "" then
                 meta.title = html_unescape(raw_t)
                 resolved = true
             end
+            if raw_img and raw_img ~= "" then meta.cover_url = raw_img end
             if raw_d and raw_d ~= "" then
                 local parts = {}
                 local full_d = html_unescape(raw_d)
@@ -1318,11 +1351,15 @@ function DeskOS:resolve_sp_dc_track_meta(tid)
             local ok_o, obj_o = pcall(json.decode, body_o)
             if ok_o and obj_o and obj_o.title and obj_o.title ~= "" then
                 meta.title = tostring(obj_o.title)
+                if obj_o.thumbnail_url then meta.cover_url = tostring(obj_o.thumbnail_url) end
                 resolved = true
             end
         end
     end
 
+    if meta.cover_url ~= "" then
+        meta.cover_path = self:ensure_track_cover(tid, meta.cover_url)
+    end
     self._track_meta_cache[tid] = meta
     return meta
 end
@@ -1395,9 +1432,12 @@ function DeskOS:poll_spotify_sp_dc(sp_dc_cookie)
         title = meta.title,
         artist = meta.artist,
         album = meta.album,
+        year = meta.year or "",
+        cover_path = meta.cover_path,
         progress_ms = prog_ms,
         duration_ms = dur_ms,
         is_playing = is_play,
+        source_tag = (#self.spotify_cues > 0) and "SPOTIFY CONNECT" or "LRCLIB",
     }
     return true
 end
@@ -1695,34 +1735,102 @@ function DeskOS:render_spotify_standalone(bb, W, top_y, work_h, is_land)
 
     local tr = self.spotify_track
     local cues = self.spotify_cues or {}
-    local f_title = get_font("serif_bold", is_land and 28 or 30)
-    local f_sub = get_font("serif_italic", is_land and 19 or 20)
-    local f_lyric = get_font("serif", is_land and 26 or 28)
-    local f_past = get_font("serif_italic", is_land and 24 or 26)
-    local f_active = get_font("serif_bold", is_land and 30 or 32)
+    local f_title = get_font("serif_bold", is_land and 24 or 26)
+    local f_sub = get_font("serif_italic", is_land and 17 or 18)
+    local f_meta = get_font("mono", 12)
+    local f_time = get_font("mono", 12)
+    local f_lyric = get_font("serif", is_land and 30 or 32)
+    local f_past = get_font("serif_italic", is_land and 27 or 29)
+    local f_active = get_font("serif_bold", is_land and 34 or 36)
 
-    local card_h = is_land and 126 or 136
-    bb:paintRoundedRect(18, top_y, W - 36, card_h, GRAY_LIGHT, 12)
-    bb:paintBorder(18, top_y, W - 36, card_h, 2, BLACK, 12)
-    draw_centered_text(bb, W / 2, top_y + 16, f_title, tr.title, BLACK, W - 64)
-    draw_centered_text(bb, W / 2, top_y + 72, f_sub, tr.artist .. (tr.album ~= "" and ("  |  " .. tr.album) or ""), GRAY_DARK, W - 64)
+    -- 1. HERO TRACK CARD WITH ALBUM COVER ART + METADATA + PROGRESS SCRUBBER (Matches Studio Preview!)
+    local card_x = 18
+    local card_w = W - 36
+    local card_h = is_land and 168 or 182
+    bb:paintRoundedRect(card_x, top_y, card_w, card_h, WHITE, 14)
+    bb:paintBorder(card_x, top_y, card_w, card_h, 2, BLACK, 14)
 
-    -- Edge-to-edge centered Stanza Box with tight natural line rhythm & text-hugging highlight
-    local stage_y = top_y + card_h + 12
-    local stage_h = work_h - card_h - 18
+    local art_sz = card_h - 24
+    local art_x = card_x + 12
+    local art_y = top_y + 12
+    bb:paintRoundedRect(art_x - 2, art_y - 2, art_sz + 4, art_sz + 4, WHITE, 10)
+    bb:paintBorder(art_x - 2, art_y - 2, art_sz + 4, art_sz + 4, 2, BLACK, 10)
+
+    local drew_cover = false
+    if tr.cover_path then
+        local ok_img, art_bb = pcall(function()
+            return RenderImage:renderImageFile(tr.cover_path, false, art_sz, art_sz)
+        end)
+        if ok_img and art_bb then
+            local bx = art_x + math.max(0, math.floor((art_sz - art_bb:getWidth()) / 2))
+            local by = art_y + math.max(0, math.floor((art_sz - art_bb:getHeight()) / 2))
+            bb:blitFrom(art_bb, bx, by)
+            art_bb:free()
+            drew_cover = true
+        end
+    end
+    if not drew_cover then
+        bb:paintRoundedRect(art_x, art_y, art_sz, art_sz, BLACK, 8)
+        local cx, cy = art_x + math.floor(art_sz / 2), art_y + math.floor(art_sz / 2)
+        local hole_sz = math.floor(art_sz * 0.28)
+        bb:paintRoundedRect(cx - math.floor(hole_sz / 2), cy - math.floor(hole_sz / 2), hole_sz, hole_sz, GRAY_LIGHT, math.floor(hole_sz / 2))
+    end
+
+    local tx = art_x + art_sz + 18
+    local text_w = (card_x + card_w - 16) - tx
+    draw_left_text(bb, tx, top_y + 14, f_title, tr.title, BLACK, text_w)
+    local artist_line = tostring(tr.artist or "Spotify") .. (tostring(tr.album or "") ~= "" and ("  |  " .. tostring(tr.album)) or "")
+    draw_left_text(bb, tx, top_y + 56, f_sub, artist_line, GRAY_DARK, text_w)
+
+    local meta_parts = {}
+    if tostring(tr.year or "") ~= "" then table.insert(meta_parts, tostring(tr.year)) end
+    table.insert(meta_parts, tr.is_playing and "PLAYING" or "PAUSED")
+    table.insert(meta_parts, tostring(tr.source_tag or "SPOTIFY"))
+    draw_left_text(bb, tx, top_y + 92, f_meta, table.concat(meta_parts, "  |  "), GRAY_MID, text_w)
+
+    -- Live Scrubber Progress Bar inside hero card bottom row
+    local prog_ms = tonumber(tr.progress_ms) or 0
+    local dur_ms = math.max(1, tonumber(tr.duration_ms) or 1)
+    local ratio = math.max(0, math.min(1, prog_ms / dur_ms))
+    local rem_ms = math.max(0, dur_ms - prog_ms)
+    local left_t = format_mmss(prog_ms)
+    local right_t = "-" .. format_mmss(rem_ms) .. " / " .. format_mmss(dur_ms)
+    local lw_t = measure_text(f_time, left_t)
+    local rw_t = measure_text(f_time, right_t)
+    local scrub_y = top_y + card_h - 36
+    draw_left_text(bb, tx, scrub_y - 6, f_time, left_t, GRAY_DARK, lw_t + 8)
+    draw_left_text(bb, card_x + card_w - 16 - rw_t, scrub_y - 6, f_time, right_t, GRAY_DARK, rw_t + 8)
+
+    local bar_l = tx + lw_t + 14
+    local bar_r = card_x + card_w - 16 - rw_t - 14
+    local bar_w = math.max(60, bar_r - bar_l)
+    local bar_cy = scrub_y + 5
+    bb:paintRoundedRect(bar_l, bar_cy - 3, bar_w, 7, GRAY_CARD, 3)
+    local fill_w = math.max(10, math.floor(bar_w * ratio))
+    bb:paintRoundedRect(bar_l, bar_cy - 3, fill_w, 7, BLACK, 3)
+    local knob_x = bar_l + fill_w - 6
+    bb:paintRoundedRect(knob_x, bar_cy - 7, 14, 14, BLACK, 7)
+
+    -- 2. FRAMED STANZA STAGE + BOTTOM PROGRESS FOOTER
+    local footer_h = 42
+    local stage_y = top_y + card_h + 10
+    local stage_h = (work_h - card_h - footer_h) - 18
+    bb:paintRoundedRect(card_x, stage_y, card_w, stage_h, WHITE, 14)
+    bb:paintBorder(card_x, stage_y, card_w, stage_h, 1, GRAY_CARD, 14)
+
     local active_idx = 1
     for i, c in ipairs(cues) do
-        if c.start_ms <= (tr.progress_ms + 250) then active_idx = i else break end
+        if c.start_ms <= (prog_ms + 250) then active_idx = i else break end
     end
 
     local page_sz = is_land and 5 or 6
     local page_start = (math.floor((active_idx - 1) / page_sz) * page_sz) + 1
     local page_end = math.min(#cues, page_start + page_sz - 1)
 
-    local line_step = is_land and 52 or 58
-    local active_step = is_land and 58 or 64
-    local item_gap = is_land and 8 or 10
-    local max_text_w = W - 44
+    local line_step = is_land and 56 or 62
+    local active_step = is_land and 62 or 68
+    local item_gap = is_land and 6 or 8
+    local max_text_w = W - 54
 
     local measured = {}
     local total_h = 0
@@ -1737,7 +1845,7 @@ function DeskOS:render_spotify_standalone(bb, W, top_y, work_h, is_land)
             local lw = measure_text(face, ln)
             if lw > max_w then max_w = lw end
         end
-        local item_h = (#wrapped * step) + (is_act and 18 or 2)
+        local item_h = (#wrapped * step) + (is_act and 16 or 2)
         table.insert(measured, {
             idx = idx,
             is_act = is_act,
@@ -1753,15 +1861,14 @@ function DeskOS:render_spotify_standalone(bb, W, top_y, work_h, is_land)
 
     local start_y = stage_y + math.max(8, math.floor((stage_h - total_h) / 2))
     for _, item in ipairs(measured) do
-        if start_y + item.item_h > stage_y + stage_h then break end
+        if start_y + item.item_h > stage_y + stage_h - 4 then break end
         if item.is_act then
-            -- Highlight ONLY the lyric text width + generous breathing margin each side (never full-width black bar)
-            local pill_w = math.min(W - 30, item.max_w + 48)
+            local pill_w = math.min(W - 44, item.max_w + 44)
             local pill_x = math.floor((W - pill_w) / 2)
-            bb:paintRoundedRect(pill_x, start_y - 4, pill_w, item.item_h + 6, GRAY_CARD, 12)
-            bb:paintBorder(pill_x, start_y - 4, pill_w, item.item_h + 6, 2, GRAY_MID, 12)
+            bb:paintRoundedRect(pill_x, start_y - 3, pill_w, item.item_h + 4, GRAY_CARD, 12)
+            bb:paintBorder(pill_x, start_y - 3, pill_w, item.item_h + 4, 2, GRAY_MID, 12)
             for li, ln in ipairs(item.wrapped) do
-                draw_centered_text(bb, W / 2, start_y + 5 + ((li - 1) * item.step), item.face, ln, BLACK, pill_w - 24)
+                draw_centered_text(bb, W / 2, start_y + 4 + ((li - 1) * item.step), item.face, ln, BLACK, pill_w - 20)
             end
         else
             local col = (item.idx < active_idx) and GRAY_MID or GRAY_DARK
@@ -1771,6 +1878,18 @@ function DeskOS:render_spotify_standalone(bb, W, top_y, work_h, is_land)
         end
         start_y = start_y + item.item_h + item_gap
     end
+
+    -- 3. STANZA FOOTER TELEMETRY
+    local foot_y = top_y + work_h - footer_h + 8
+    local total_stanzas = math.max(1, math.ceil(math.max(1, #cues) / page_sz))
+    local cur_stanza = math.floor((active_idx - 1) / page_sz) + 1
+    local pct = math.min(100, math.floor((prog_ms / dur_ms) * 100 + 0.5))
+    draw_left_text(bb, 24, foot_y, f_meta, string.format("STANZA %d/%d", cur_stanza, total_stanzas), GRAY_DARK, 180)
+    local next_txt = (cues[active_idx + 1] and cues[active_idx + 1].text) or "Listening via Spotify Connect"
+    draw_centered_text(bb, W / 2, foot_y - 2, f_sub, "Next: " .. next_txt, GRAY_DARK, W - 430)
+    local right_stat = string.format("CUE %d/%d · %d%%", active_idx, math.max(1, #cues), pct)
+    local rs_w = measure_text(f_meta, right_stat)
+    draw_left_text(bb, W - 24 - rs_w, foot_y, f_meta, right_stat, GRAY_DARK, rs_w + 10)
 end
 
 function DeskOS:render_leaderboard_standalone(bb, W, top_y, work_h, is_land)
@@ -1781,20 +1900,19 @@ function DeskOS:render_leaderboard_standalone(bb, W, top_y, work_h, is_land)
     local safe_off = math.max(0, math.min(max_off, tonumber(self.board_scroll_offset) or 0))
     self.board_scroll_offset = safe_off
 
-    local title_txt = self.leaderboard_title or "BAIS Startup To-Do"
-    draw_left_text(bb, 26, top_y + 2, get_font("serif_bold", is_land and 21 or 23), title_txt, BLACK, W - 260)
+    local title_txt = (self.leaderboard_title and self.leaderboard_title ~= "BAIS Startup To-Do") and self.leaderboard_title or "Today & Sprint Focus"
+    draw_left_text(bb, 36, top_y + 2, get_font("serif_bold", is_land and 21 or 23), title_txt, BLACK, W - 270)
     local start_num = total > 0 and (safe_off + 1) or 0
     local end_num = math.min(total, safe_off + visible_cap)
-    draw_left_text(bb, W - 220, top_y + 8, get_font("mono", 13), string.format("%d-%d OF %d", start_num, end_num, total), GRAY_DARK, 195)
-    bb:paintRect(26, top_y + 46, W - 52, 2, BLACK)
+    draw_left_text(bb, W - 224, top_y + 8, get_font("mono", 12), string.format("%d-%d OF %d", start_num, end_num, total), GRAY_DARK, 190)
+    bb:paintRect(36, top_y + 44, W - 72, 2, BLACK)
 
-    local f_rank = get_font("mono", is_land and 12 or 13)
-    local f_name = get_font("sans_bold", is_land and 15 or 16)
-    local f_desc = get_font("serif", is_land and 12 or 13)
-    local f_tag = get_font("mono", is_land and 12 or 13)
-    local footer_h = 68
+    local f_name = get_font("serif_bold", is_land and 15 or 16)
+    local f_desc = get_font("serif_italic", is_land and 12 or 13)
+    local f_tag = get_font("mono", 12)
+    local footer_h = 66
     local list_bottom = top_y + work_h - footer_h - 6
-    local ry = top_y + 54
+    local ry = top_y + 52
     local rh = is_land and 76 or 84
 
     for idx = safe_off + 1, math.min(total, safe_off + visible_cap) do
@@ -1806,43 +1924,40 @@ function DeskOS:render_leaderboard_standalone(bb, W, top_y, work_h, is_land)
         local sub_col = is_done and GRAY_MID or GRAY_DARK
 
         if is_top then
-            bb:paintRect(26, ry, W - 52, rh - 2, GRAY_LIGHT)
-            bb:paintRect(26, ry + 6, 4, rh - 14, BLACK)
+            bb:paintRoundedRect(28, ry, W - 56, rh - 4, GRAY_LIGHT, 10)
+            bb:paintBorder(28, ry, W - 56, rh - 4, 1, GRAY_CARD, 10)
         end
 
-        -- Clean geometric checkbox
-        local cbx, cby, cbs = 38, ry + 14, 18
+        -- Clean circular checkbox (Things-style aesthetic)
+        local cbx, cby, cbs = 42, ry + 16, 18
         if is_done then
-            bb:paintRoundedRect(cbx, cby, cbs, cbs, GRAY_MID, 4)
+            bb:paintRoundedRect(cbx, cby, cbs, cbs, GRAY_MID, 9)
         else
-            bb:paintBorder(cbx, cby, cbs, cbs, 2, BLACK, 4)
+            bb:paintBorder(cbx, cby, cbs, cbs, 2, is_top and BLACK or GRAY_DARK, 9)
         end
 
-        local rank_lbl = string.format("%02d", tonumber(task.rank) or idx)
-        draw_left_text(bb, cbx + cbs + 10, ry + 12, f_rank, rank_lbl, GRAY_DARK, 46)
+        local tag_txt = tostring(task.score or "Today"):upper()
+        local tag_w = math.min(185, measure_text(f_tag, tag_txt) + 8)
+        local tag_x = W - 36 - tag_w
+        draw_left_text(bb, tag_x, ry + 13, f_tag, tag_txt, is_top and BLACK or GRAY_DARK, tag_w)
 
-        local tag_txt = tostring(task.score or "P1")
-        local pill_w = math.min(186, math.max(92, measure_text(f_tag, tag_txt) + 18))
-        local pill_x = W - 28 - pill_w
-        bb:paintRoundedRect(pill_x, ry + 10, pill_w, 28, WHITE, 6)
-        bb:paintBorder(pill_x, ry + 10, pill_w, 28, 1, GRAY_MID, 6)
-        draw_left_text(bb, pill_x + 9, ry + 12, f_tag, tag_txt, fg, pill_w - 16)
-
-        local text_x = cbx + cbs + 48
-        local max_title_w = math.max(180, (pill_x - 16) - text_x)
+        local text_x = cbx + cbs + 16
+        local max_title_w = math.max(180, (tag_x - 20) - text_x)
         draw_left_text(bb, text_x, ry + 10, f_name, tostring(task.name or ""), fg, max_title_w)
         if tostring(task.subtitle or "") ~= "" then
-            draw_left_text(bb, text_x, ry + 42, f_desc, tostring(task.subtitle or ""), sub_col, W - 44 - text_x)
+            draw_left_text(bb, text_x, ry + 42, f_desc, tostring(task.subtitle or ""), sub_col, W - 56 - text_x)
         end
-        bb:paintRect(36, ry + rh - 1, W - 72, 1, GRAY_CARD)
+        if not is_top then
+            bb:paintRect(text_x, ry + rh - 1, W - 36 - text_x, 1, GRAY_CARD)
+        end
         ry = ry + rh
     end
 
     local font_p = get_font("mono", 14)
     local btn_y = top_y + work_h - footer_h + 6
-    draw_pill_button(self.hitboxes, bb, 26, btn_y, 240, 56, "^ SCROLL UP", safe_off > 0, font_p, "board_up", 12)
-    draw_centered_text(bb, W / 2, btn_y + 18, font_p, "Swipe Up/Down  |  To-Do", GRAY_DARK, W - 540)
-    draw_pill_button(self.hitboxes, bb, W - 266, btn_y, 240, 56, "SCROLL DOWN v", safe_off < max_off, font_p, "board_down", 12)
+    draw_pill_button(self.hitboxes, bb, 28, btn_y, 240, 56, "^ SCROLL UP", safe_off > 0, font_p, "board_up", 12)
+    draw_centered_text(bb, W / 2, btn_y + 18, font_p, "Swipe Up/Down  ·  Focus Queue", GRAY_DARK, W - 540)
+    draw_pill_button(self.hitboxes, bb, W - 268, btn_y, 240, 56, "SCROLL DOWN v", safe_off < max_off, font_p, "board_down", 12)
 end
 
 -- Execute directly when launched via CLI (`./luajit desk_os.lua [mode]`)
